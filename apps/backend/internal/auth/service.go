@@ -162,7 +162,7 @@ func NewService(ctx context.Context, deps Deps) (*Service, error) {
 		users:     deps.Users,
 		backfills: deps.Backfills,
 		log:       deps.Log,
-		limiter:   newLoginLimiter(loginRateWindow, loginRateAttempts),
+		limiter:   newLoginLimiter(loginRateWindow, loginRateAttempts, nil),
 		dummyHash: dummy,
 	}
 	if err := s.refreshMode(ctx); err != nil {
