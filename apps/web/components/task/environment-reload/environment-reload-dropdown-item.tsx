@@ -16,7 +16,7 @@ export function EnvironmentReloadDropdownItem({
   if (!action.environment) return null;
   return (
     <DropdownMenuItem
-      className="cursor-pointer flex-col items-start max-md:min-h-11 [@media(pointer:coarse)]:min-h-11"
+      className="cursor-pointer flex-col items-start max-md:min-h-[44px] [@media(any-pointer:coarse)]:min-h-[44px]"
       data-testid="session-menu-reload-environment"
       disabled={!action.available || action.busy}
       onSelect={onSelect}

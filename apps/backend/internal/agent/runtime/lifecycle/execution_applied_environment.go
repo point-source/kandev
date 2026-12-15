@@ -11,19 +11,69 @@ import (
 // the current agent process received, plus secret values known to have
 // changed since. references lists, per key, further sources whose change
 // alters the key's value: a slot and the secret it pointed at. It holds secret
-// identities and stays in memory only.
+// identities and stays in memory only. valueChanged maps each key to the
+// environmentChangeLog epoch that marked it.
 type appliedEnvironment struct {
 	mu           sync.Mutex
 	known        bool
 	fingerprint  runtimeenv.Fingerprint
 	references   map[string][]string
-	valueChanged map[string]struct{}
+	valueChanged map[string]uint64
 	// pendingUnset names keys the next agent configure removes from the
 	// agentctl instance's accumulated environment.
 	pendingUnset []string
+	// preferredShell holds the preferred-shell values the launch applied, nil
+	// when the launch applied none. A reload applies the same values.
+	preferredShell map[string]string
+	// removed lists the keys reloads removed and have not set again. Shells
+	// started outside agentctl strip them from the environment they inherit.
+	removed []string
 }
 
-func (e *AgentExecution) setAppliedEnvironment(fingerprint runtimeenv.Fingerprint, references map[string][]string) {
+// recordRemovedEnvironment adds the keys a reload removed and drops keys the
+// reloaded environment sets again.
+func (e *AgentExecution) recordRemovedEnvironment(unset []string, env map[string]string) {
+	e.applied.mu.Lock()
+	defer e.applied.mu.Unlock()
+	next := make([]string, 0, len(e.applied.removed)+len(unset))
+	for _, key := range append(slices.Clone(e.applied.removed), unset...) {
+		if _, set := env[key]; !set && !slices.Contains(next, key) {
+			next = append(next, key)
+		}
+	}
+	e.applied.removed = next
+}
+
+// RemovedEnvironmentKeys returns the keys environment reloads removed from the
+// session, which a shell must not inherit from its host process.
+func (e *AgentExecution) RemovedEnvironmentKeys() []string {
+	if e == nil {
+		return nil
+	}
+	e.applied.mu.Lock()
+	defer e.applied.mu.Unlock()
+	return slices.Clone(e.applied.removed)
+}
+
+func (e *AgentExecution) setPreferredShellEnvironment(env map[string]string) {
+	e.applied.mu.Lock()
+	defer e.applied.mu.Unlock()
+	e.applied.preferredShell = cloneStringMap(env)
+}
+
+// preferredShellEnvironment returns the preferred-shell values the launch
+// applied, or nil when it applied none.
+func (e *AgentExecution) preferredShellEnvironment() map[string]string {
+	e.applied.mu.Lock()
+	defer e.applied.mu.Unlock()
+	return cloneStringMap(e.applied.preferredShell)
+}
+
+// setAppliedEnvironment records the environment an agent process received.
+// readAt is the change epoch taken before its values were read: changes marked
+// later, and later changes to references the new record uses, may not be in
+// the process, so they stay recorded.
+func (e *AgentExecution) setAppliedEnvironment(fingerprint runtimeenv.Fingerprint, references map[string][]string, readAt uint64, later []environmentChange) {
 	if e == nil {
 		return
 	}
@@ -32,7 +82,14 @@ func (e *AgentExecution) setAppliedEnvironment(fingerprint runtimeenv.Fingerprin
 	e.applied.known = true
 	e.applied.fingerprint = fingerprint
 	e.applied.references = references
-	e.applied.valueChanged = nil
+	for key, epoch := range e.applied.valueChanged {
+		if epoch <= readAt {
+			delete(e.applied.valueChanged, key)
+		}
+	}
+	for _, change := range later {
+		e.applied.markKeysLocked(change.refs, change.epoch)
+	}
 }
 
 func (e *AgentExecution) clearAppliedEnvironment() {
@@ -66,14 +123,20 @@ func (e *AgentExecution) appliedEnvironmentSnapshot() (runtimeenv.Fingerprint, [
 	return fingerprint, changed, true
 }
 
-func (e *AgentExecution) markAppliedReferencesChanged(refs []string) bool {
+// markAppliedReferencesChanged marks the applied keys that use refs as
+// changed at epoch and reports whether any matched.
+func (e *AgentExecution) markAppliedReferencesChanged(refs []string, epoch uint64) bool {
 	e.applied.mu.Lock()
 	defer e.applied.mu.Unlock()
 	if !e.applied.known {
 		return false
 	}
-	keys := e.applied.fingerprint.KeysReferencing(refs)
-	for key, keyRefs := range e.applied.references {
+	return e.applied.markKeysLocked(refs, epoch)
+}
+
+func (a *appliedEnvironment) markKeysLocked(refs []string, epoch uint64) bool {
+	keys := a.fingerprint.KeysReferencing(refs)
+	for key, keyRefs := range a.references {
 		if referencesAny(keyRefs, refs) {
 			keys = append(keys, key)
 		}
@@ -81,11 +144,11 @@ func (e *AgentExecution) markAppliedReferencesChanged(refs []string) bool {
 	if len(keys) == 0 {
 		return false
 	}
-	if e.applied.valueChanged == nil {
-		e.applied.valueChanged = make(map[string]struct{}, len(keys))
+	if a.valueChanged == nil {
+		a.valueChanged = make(map[string]uint64, len(keys))
 	}
 	for _, key := range keys {
-		e.applied.valueChanged[key] = struct{}{}
+		a.valueChanged[key] = epoch
 	}
 	return true
 }

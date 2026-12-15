@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	runtimeapi "github.com/kandev/kandev/internal/agent/runtime"
 	runtimeenv "github.com/kandev/kandev/internal/agent/runtime/environment"
 	"github.com/kandev/kandev/internal/secrets"
 	"github.com/kandev/kandev/internal/task/models"
@@ -84,7 +85,7 @@ func (e *Executor) resolveLaunchEnvironment(
 	var preferredShellApplied bool
 	req.Env, preferredShellApplied = e.applyPreferredShellEnvWithStatus(ctx, req.ExecutorType, req.Env)
 	if preferredShellApplied {
-		profileEnvVars = withoutPreferredShellProfileEnvVars(profileEnvVars)
+		profileEnvVars = runtimeapi.WithoutPreferredShellProfileEnvVars(profileEnvVars)
 	}
 	sources, err := e.taskEnvironmentSources(req.WorkspaceID, req.Env, profileEnvVars, repositories)
 	if err != nil {
@@ -122,21 +123,6 @@ func (e *Executor) resolveLaunchEnvironment(
 	}
 	sort.Strings(req.ApprovedSecretEnvKeys)
 	return nil
-}
-
-func withoutPreferredShellProfileEnvVars(values []models.ProfileEnvVar) []models.ProfileEnvVar {
-	filtered := make([]models.ProfileEnvVar, 0, len(values))
-	for _, value := range values {
-		if isPreferredShellEnvKey(value.Key) {
-			continue
-		}
-		filtered = append(filtered, value)
-	}
-	return filtered
-}
-
-func isPreferredShellEnvKey(key string) bool {
-	return key == "SHELL" || key == "AGENTCTL_SHELL_COMMAND"
 }
 
 func (e *Executor) revealGlobalSecret(ctx context.Context, secretID string) (string, error) {

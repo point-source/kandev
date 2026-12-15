@@ -1474,25 +1474,17 @@ func (e *Executor) applyPreferredShellEnv(ctx context.Context, executorType stri
 }
 
 func (e *Executor) applyPreferredShellEnvWithStatus(ctx context.Context, executorType string, env map[string]string) (map[string]string, bool) {
-	if e.capabilities == nil || !e.capabilities.ShouldApplyPreferredShell(executorType) {
+	if e.capabilities == nil || !e.capabilities.ShouldApplyPreferredShell(executorType) || e.shellPrefs == nil {
 		return env, false
 	}
-	if e.shellPrefs == nil {
-		return env, false
-	}
-	preferred, err := e.shellPrefs.PreferredShell(ctx)
-	if err != nil {
-		return env, false
-	}
-	preferred = strings.TrimSpace(preferred)
-	if preferred == "" {
+	shell := lifecycle.PreferredShellEnv(ctx, e.shellPrefs)
+	if shell == nil {
 		return env, false
 	}
 	if env == nil {
-		env = make(map[string]string)
+		env = make(map[string]string, len(shell))
 	}
-	env["AGENTCTL_SHELL_COMMAND"] = preferred
-	env["SHELL"] = preferred
+	maps.Copy(env, shell)
 	return env, true
 }
 

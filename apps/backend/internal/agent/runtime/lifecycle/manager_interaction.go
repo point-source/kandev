@@ -1975,10 +1975,16 @@ func (m *Manager) restartAgentProcess(
 	client.CloseWorkspaceStream()
 	releaseClient()
 
-	// 2. Stop the agent subprocess via agentctl (keeps agentctl server alive)
-	m.stopAgentProcessForRestart(ctx, execution)
+	// 2. Stop the agent subprocess via agentctl (keeps agentctl server alive).
+	// A failed stop may have stopped part of the agent, so callers treat it as
+	// a failure after the stop.
+	stopErr := m.stopAgentProcessForRestart(ctx, execution)
 	if options.stopped != nil {
 		*options.stopped = true
+	}
+	if stopErr != nil {
+		m.updateExecutionError(executionID, "failed to stop agent for restart: "+stopErr.Error())
+		return fmt.Errorf("stop agent for restart: %w", stopErr)
 	}
 
 	// 3. Reset execution state after the replacement command has been validated.
@@ -2053,18 +2059,16 @@ func (m *Manager) restartAgentProcess(
 	return nil
 }
 
-func (m *Manager) stopAgentProcessForRestart(ctx context.Context, execution *AgentExecution) {
+// stopAgentProcessForRestart stops only the agent subprocess; terminals, VS
+// Code, and workspace processes stay owned by agentctl. agentctl waits for the
+// exit and treats an already stopped agent as success.
+func (m *Manager) stopAgentProcessForRestart(ctx context.Context, execution *AgentExecution) error {
 	client, releaseClient := execution.AcquireAgentCtlClient()
 	defer releaseClient()
 	if client == nil {
-		return
+		return fmt.Errorf("execution %q has no agentctl client", execution.ID)
 	}
-	if err := client.Stop(ctx); err != nil {
-		m.logger.Warn("failed to stop agent subprocess during restart",
-			zap.String("execution_id", execution.ID),
-			zap.Error(err))
-		// Continue — the process may already be stopped
-	}
+	return client.StopAgentProcess(ctx)
 }
 
 type agentRestartPreparation struct {
@@ -2188,6 +2192,12 @@ func (m *Manager) initializeACPSessionForRestart(
 ) error {
 	setup, revision, captured := capturedMCPSetup(ctx)
 	mcpStartupGeneration := execution.startupAttemptSnapshot()
+	// The restarted process has a new startup generation. Streams and durable
+	// delivery bind to the current delivery attempt, so it must belong to this
+	// generation rather than to the launch that started the previous process.
+	attempt := execution.beginDeliveryStartupAttempt(ctx)
+	defer execution.releaseDeliveryStartupAttempt(attempt)
+	defer attempt.fail(ErrDurableAdoptionBlocked)
 	// Connect WebSocket streams
 	if m.streamManager != nil {
 		updatesReady := make(chan struct{})
@@ -2221,6 +2231,7 @@ func (m *Manager) initializeACPSessionForRestart(
 	}
 
 	execution.ACPSessionID = result.SessionID
+	execution.setSessionInitialized(true)
 	if captured {
 		execution.withStartupAttempt(mcpStartupGeneration, func(string) {
 			m.recordAcceptedMCPSetupOperation(ctx, execution, setup, revision, result.AttachmentAttemptID)
@@ -2232,6 +2243,7 @@ func (m *Manager) initializeACPSessionForRestart(
 			execution, result.SessionID, ResumeAttemptIDFromContext(ctx),
 		)
 	}
+	attempt.finishNative(nil)
 
 	return nil
 }

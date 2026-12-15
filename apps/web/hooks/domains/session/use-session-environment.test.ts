@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createAppStore } from "@/lib/state/store";
 import type { SessionEnvironment } from "@/lib/types/session-environment";
 import {
+  beginSessionEnvironmentRead,
   hydrateSessionEnvironment,
   requestSessionEnvironmentReload,
 } from "./use-session-environment";
@@ -46,6 +47,34 @@ describe("hydrateSessionEnvironment", () => {
     await hydration;
 
     expect(store.getState().sessionEnvironment.bySessionId.s1?.environment).toEqual(current);
+  });
+
+  it("keeps the newer of two overlapping status reads", () => {
+    const current: SessionEnvironment = { status: "current" };
+    for (const order of ["older first", "newer first"] as const) {
+      const store = createAppStore();
+      const older = beginSessionEnvironmentRead(store, "s1");
+      const newer = beginSessionEnvironmentRead(store, "s1");
+      if (order === "older first") {
+        older(stale);
+        newer(current);
+      } else {
+        newer(current);
+        older(stale);
+      }
+      expect(store.getState().sessionEnvironment.bySessionId.s1?.environment).toEqual(current);
+    }
+  });
+
+  it("does not recreate a deleted session from a late read or push", () => {
+    const store = createAppStore();
+    const read = beginSessionEnvironmentRead(store, "s1");
+    store.getState().removeTaskSession("t1", "s1");
+
+    read(stale);
+    store.getState().setSessionEnvironment("s1", stale);
+
+    expect(store.getState().sessionEnvironment.bySessionId.s1).toBeUndefined();
   });
 });
 

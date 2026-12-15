@@ -18,6 +18,8 @@ const (
 var (
 	ErrAgentctlUpgradeRequired        = lifecycle.ErrAgentctlUpgradeRequired
 	ErrEnvironmentReloadRestoreFailed = lifecycle.ErrEnvironmentReloadRestoreFailed
+	ErrEnvironmentReloadRestartFailed = lifecycle.ErrEnvironmentReloadRestartFailed
+	ErrEnvironmentReloadAuthChanged   = lifecycle.ErrEnvironmentReloadAuthChanged
 	ErrEnvironmentReloadUnavailable   = lifecycle.ErrEnvironmentReloadUnavailable
 	ErrProfileSecretUnavailable       = lifecycle.ErrProfileSecretUnavailable
 )

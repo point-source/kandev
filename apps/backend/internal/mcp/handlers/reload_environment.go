@@ -7,6 +7,7 @@ import (
 
 	"go.uber.org/zap"
 
+	mcpscope "github.com/kandev/kandev/internal/mcp/scope"
 	"github.com/kandev/kandev/internal/orchestrator"
 	ws "github.com/kandev/kandev/pkg/websocket"
 )
@@ -32,6 +33,15 @@ func (h *Handlers) handleReloadEnvironment(ctx context.Context, msg *ws.Message)
 	}
 	if req.TaskID == "" || req.SessionID == "" {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeValidation, "task_id and session_id are required", nil)
+	}
+	// An agent may reload only its own session: the target is the trusted
+	// caller, never a payload-supplied sibling.
+	principal, ok := mcpscope.PrincipalFromContext(ctx)
+	if !ok {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeForbidden, "MCP caller identity is unavailable", nil)
+	}
+	if req.TaskID != principal.CallerTaskID || req.SessionID != principal.CallerSessionID {
+		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeForbidden, "task_id and session_id must match the current MCP caller", nil)
 	}
 	if h.environmentReloader == nil {
 		return ws.NewError(msg.ID, msg.Action, ws.ErrorCodeUnavailable, "Environment reload is not available", nil)

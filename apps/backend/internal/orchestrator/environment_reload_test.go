@@ -20,11 +20,21 @@ type reloadAgentManager struct {
 	result  lifecycle.EnvironmentReloadResult
 	err     error
 	status  string
+	// ended makes the session's execution no longer live.
+	ended bool
+	// gate, when set, receives one value as each reload starts and then
+	// blocks that reload until the test sends on it again.
+	gate chan struct{}
+	// onReload runs inside each reload before it returns.
+	onReload func()
 }
 
 func (m *reloadAgentManager) EnvironmentStatus(context.Context, string) (lifecycle.EnvironmentStatus, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.ended {
+		return lifecycle.EnvironmentStatus{}, false
+	}
 	if m.status != "" {
 		return lifecycle.EnvironmentStatus{Status: m.status}, true
 	}
@@ -33,7 +43,14 @@ func (m *reloadAgentManager) EnvironmentStatus(context.Context, string) (lifecyc
 
 func (m *reloadAgentManager) MarkEnvironmentReferencesChanged([]string) []string { return nil }
 
-func (m *reloadAgentManager) LiveEnvironmentSessions() []string { return []string{"session1"} }
+func (m *reloadAgentManager) LiveEnvironmentSessions() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ended {
+		return nil
+	}
+	return []string{"session1"}
+}
 
 func (m *reloadAgentManager) EnvironmentReloadModeForSession(context.Context, string) lifecycle.EnvironmentReloadMode {
 	m.mu.Lock()
@@ -42,6 +59,13 @@ func (m *reloadAgentManager) EnvironmentReloadModeForSession(context.Context, st
 }
 
 func (m *reloadAgentManager) ReloadAgentEnvironment(_ context.Context, _ string, mode lifecycle.EnvironmentReloadMode) (lifecycle.EnvironmentReloadResult, error) {
+	if m.gate != nil {
+		m.gate <- struct{}{}
+		<-m.gate
+	}
+	if m.onReload != nil {
+		m.onReload()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reloads = append(m.reloads, mode)

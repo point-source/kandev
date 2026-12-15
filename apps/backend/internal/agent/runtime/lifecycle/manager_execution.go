@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/kandev/kandev/internal/agent/managedruntime"
 	"github.com/kandev/kandev/internal/agent/remoteauth"
 	"github.com/kandev/kandev/internal/agent/runtime/activity"
+	runtimeenv "github.com/kandev/kandev/internal/agent/runtime/environment"
 	"github.com/kandev/kandev/internal/agentctl/tracing"
 	"github.com/kandev/kandev/internal/agentctl/types/llmproxy"
 	"github.com/kandev/kandev/internal/agentruntime"
@@ -1269,6 +1271,8 @@ type executionEnvironmentPreparation struct {
 	executorProfileConfig            map[string]string
 	executorProfileResolved          bool
 	llmProxy                         *llmproxy.Intent
+	// sources are the binding reads the environment was resolved from.
+	sources environmentSources
 }
 
 func (m *Manager) reconcileExecutionWorkspace(ctx context.Context, taskID string, info *WorkspaceInfo) error {
@@ -1487,11 +1491,17 @@ func (m *Manager) prepareExecutionEnvironment(
 		Metadata:                  cloneLaunchMetadata(info.Metadata),
 		Env:                       make(map[string]string),
 	}
+	maps.Copy(managedReq.Env, info.preferredShellEnv)
 	var executorProfile *models.ExecutorProfile
 	if executorProfileID := workspaceExecutorProfileID(info); executorProfileID != "" && m.executorProfileReader != nil {
 		profile, err := m.executorProfileReader.GetExecutorProfile(ctx, executorProfileID)
 		if err != nil {
 			return nil, fmt.Errorf("load prepared workspace executor profile: %w", err)
+		}
+		if profile != nil && len(info.preferredShellEnv) > 0 {
+			withoutShell := *profile
+			withoutShell.EnvVars = WithoutPreferredShellProfileEnvVars(profile.EnvVars)
+			profile = &withoutShell
 		}
 		executorProfile = profile
 		if profile != nil {
@@ -1541,7 +1551,23 @@ func (m *Manager) prepareExecutionEnvironment(
 		executorProfileConfig:            managedReq.ExecutorProfileConfig,
 		executorProfileResolved:          managedReq.ExecutorProfileResolved,
 		llmProxy:                         managedReq.LLMProxy,
+		sources:                          preparedEnvironmentSources(executorProfile, profileInfo, definitions),
 	}, nil
+}
+
+// preparedEnvironmentSources records the profiles and repository bindings a
+// preparation resolved. A missing profile contributed no bindings.
+func preparedEnvironmentSources(executorProfile *models.ExecutorProfile, profileInfo *AgentProfileInfo, repositories []runtimeenv.Definition) environmentSources {
+	if executorProfile == nil {
+		executorProfile = &models.ExecutorProfile{}
+	}
+	if profileInfo == nil {
+		profileInfo = &AgentProfileInfo{}
+	}
+	return environmentSources{
+		executorProfile: executorProfile, agentProfile: profileInfo,
+		repositories: repositories, repositoriesKnown: true,
+	}
 }
 
 func (m *Manager) initializeCreatedExecution(

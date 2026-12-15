@@ -46,6 +46,7 @@ type restartMockAgentctlServer struct {
 
 	mu                 sync.Mutex
 	httpActions        []string
+	stopPaths          []string
 	configuredCommand  string
 	configuredArgs     []string
 	configuredEnv      map[string]string
@@ -227,8 +228,11 @@ func newRestartMockAgentctlServer(t *testing.T, failStop, failSessionNew bool) *
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"capabilities": capabilities})
 	})
-	mux.HandleFunc("/api/v1/stop", func(w http.ResponseWriter, r *http.Request) {
+	handleStop := func(w http.ResponseWriter, r *http.Request) {
 		m.recordHTTP("stop")
+		m.mu.Lock()
+		m.stopPaths = append(m.stopPaths, r.URL.Path)
+		m.mu.Unlock()
 		if m.onStop != nil {
 			m.onStop(r.Context())
 		}
@@ -237,7 +241,9 @@ func newRestartMockAgentctlServer(t *testing.T, failStop, failSessionNew bool) *
 			return
 		}
 		_, _ = w.Write([]byte(`{"success":true}`))
-	})
+	}
+	mux.HandleFunc("/api/v1/stop", handleStop)
+	mux.HandleFunc("/api/v1/agent/stop", handleStop)
 	mux.HandleFunc("/api/v1/agent/managed-runtime/cache-repair", func(w http.ResponseWriter, r *http.Request) {
 		m.recordHTTP("cache-repair")
 		var request agentctl.RepairManagedRuntimeCacheRequest
@@ -357,16 +363,14 @@ func newRestartMockAgentctlServer(t *testing.T, failStop, failSessionNew bool) *
 					}
 					break
 				}
-				payload := map[string]interface{}{
-					"success": true,
-					"agent_info": map[string]string{
-						"name":    "test-agent",
-						"version": "1.0.0",
-					},
+				agentInfo := map[string]interface{}{
+					"name":    "test-agent",
+					"version": "1.0.0",
 				}
 				if supportsSessionLoad {
-					payload["supports_session_load"] = true
+					agentInfo["supports_session_load"] = true
 				}
+				payload := map[string]interface{}{"success": true, "agent_info": agentInfo}
 				resp, _ = ws.NewResponse(msg.ID, msg.Action, payload)
 			case "agent.session.new":
 				if m.onSessionNew != nil {
@@ -540,6 +544,12 @@ func newRestartMockAgentctlServer(t *testing.T, failStop, failSessionNew bool) *
 	m.server = httptest.NewServer(mux)
 	t.Cleanup(m.server.Close)
 	return m
+}
+
+func (m *restartMockAgentctlServer) getStopPaths() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.stopPaths...)
 }
 
 func (m *restartMockAgentctlServer) recordHTTP(action string) {
@@ -1091,7 +1101,9 @@ func TestPromptAgentWithDispatchCallbackTracksExecutionActivityUntilCompletion(t
 	maintenance.Release()
 }
 
-func TestManager_RestartAgentProcess_StopErrorIsNonFatal(t *testing.T) {
+// A failed stop can leave the old agent stopping, and agentctl would admit a
+// second start, so the restart ends before configuring a replacement.
+func TestManager_RestartAgentProcess_StopErrorPreventsReplacement(t *testing.T) {
 	mgr := newTestManager(t)
 	mock := newRestartMockAgentctlServer(t, true, false)
 	mock.newModelState = restartDefaultModelState()
@@ -1115,8 +1127,11 @@ func TestManager_RestartAgentProcess_StopErrorIsNonFatal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
-	if err := mgr.RestartAgentProcess(ctx, exec.ID); err != nil {
-		t.Fatalf("expected restart to continue after stop failure, got: %v", err)
+	if err := mgr.RestartAgentProcess(ctx, exec.ID); err == nil {
+		t.Fatal("expected restart to fail after stop failure")
+	}
+	if got := mock.getHTTPActions(); !slices.Equal(got, []string{"stop"}) {
+		t.Fatalf("HTTP actions = %#v, want only the failed stop", got)
 	}
 }
 

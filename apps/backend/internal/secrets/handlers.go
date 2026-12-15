@@ -363,7 +363,7 @@ func (h *Handler) updateSecretForWorkspace(ctx context.Context, id, workspaceID 
 	} else {
 		item, err = h.service.Update(ctx, id, req)
 	}
-	if err == nil {
+	if err == nil && req.affectsReleasedValue() {
 		h.service.notifyChanged(ctx, id)
 	}
 	return item, err

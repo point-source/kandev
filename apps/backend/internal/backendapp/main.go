@@ -936,6 +936,7 @@ func startAgentInfrastructure(
 	services.Task.SetWorkflowMovePreflight(orchestratorSvc)
 	orchestratorSvc.SetAgentctlBinaryPath(agentctlBinaryPath)
 	services.Task.SetProfileSecretBindingObserver(orchestratorSvc.HandleWorkspaceSlotsChanged)
+	agentSettingsController.SetProfileChangeObserver(orchestratorSvc.HandleAgentProfileChanged)
 	if services.Plugins != nil {
 		orchestratorSvc.SetPluginInsecureHTTPPolicy(services.Plugins.AllowsInsecureHTTPForProvider)
 	}

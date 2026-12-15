@@ -140,11 +140,48 @@ Done. All verification commands pass, including the `-race` orchestrator run.
 - agentctl removes `unset_env` keys from the accumulated `cfg.AgentEnv` base before the overlay
   merge and reports `agent-unset-env-v1`. The client refuses a removal against an agentctl
   without that capability, which preflight reports as `agentctl_upgrade_required`.
+- Review follow-up:
+  - The restart stops only the agent subprocess (`StopAgentProcess`), so terminals, VS Code, and
+    workspace processes survive a reload and a context reset.
+  - Restore mode requires the running agent to have negotiated `session/load` or
+    `session/resume`, not only a saved ACP session ID.
+  - Requests made during a running attempt wait for the next attempt; the workflow barrier holds
+    through continuation handoff; admission claims `STARTING` atomically; a new-conversation
+    reload keeps the lifecycle lock.
+  - Continuations use a client queue ID, are dropped for stopped sessions, and say when the agent
+    stopped without starting again (`restart_failed`).
+  - An editor language-server lease no longer blocks a reload.
+  - Projections and results clear when the execution ends, including idle suspension.
+  - agentctl remembers removed keys and filters them from new shells and workspace processes.
+  - Executor-auth and LLM-proxy provider keys the launch drops do not mark a session stale.
+  - Value changes observed during a reload's read keep the session stale.
+  - QA: promoting a workspace-only execution now captures the applied environment, so a session
+    resumed after a backend restart reports stale changes instead of `unknown`.
+  - A failed agent stop ends a restart before a replacement starts, matching managed-runtime
+    startup recovery.
+  - Reload applies the user's preferred shell over profile shell bindings, as launch does.
+  - Profile updates from any API notify the orchestrator through a controller observer, so the
+    stale notice no longer waits for the 30-second tick after settings-page edits.
+  - The notice frame tone follows its state, and a stale notice on a session that cannot reload
+    in place asks for a session restart.
+  - Second review round:
+    - Reload refreshes the retained run overlay, so a later Restart session does not bring back
+      a removed or rotated value.
+    - Captures fingerprint the same repository and profile reads that released the values, and a
+      manager change log keeps changes that race a capture.
+    - Reload reuses the launch's preferred shell instead of a new preference lookup.
+    - A changed agent auth mode or LLM proxy policy fails with `auth_changed` before the stop.
+    - Reload applies the tool-timeout floor and requires an initialized ACP agent.
+    - Local host terminals strip keys a reload removed.
+    - Coordinator attempts carry tokens, and continuations stay held until queued.
+    - Failure logs carry only the sanitized code; the projection publishes `running`.
+    - Passthrough sessions show the restart notice above the terminal toolbar.
 - Deviations:
-  - Restore mode follows the agent's `NativeSessionResume` and `SupportsRecovery()`. It does not
-    check agentctl's `SupportsSessionLoad`; a failed load is reported as `restore_failed`, and the
-    resume token stays.
   - Coverage is mechanism-level. The reload path is executor-agnostic (configure, process
     restart, `session/load`), so no executor-specific reload test was added.
   - After a backend restart the applied fingerprint is unknown, so a reload cannot compute
-    removed keys and reports no changes.
+    removed keys and reports no changes. Open: a removed binding's value can stay in the agent
+    until a fresh launch; fixing it needs a persisted, value-free applied key inventory.
+  - Corrected after QA: agentctl command execution already filters removed keys through the
+    piped-process path; passthrough sessions are not reloadable and their stale notice asks for a
+    session restart; the managed-runtime installer receives only explicitly passed environment.

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 
 	agentruntime "github.com/kandev/kandev/internal/agent/runtime"
@@ -47,108 +48,203 @@ type SessionEnvironmentReloader interface {
 	ReloadAgentEnvironment(ctx context.Context, sessionID string, mode agentruntime.EnvironmentReloadMode) (agentruntime.EnvironmentReloadResult, error)
 }
 
-// environmentReloadRequest is one pending reload. Repeated requests coalesce.
+// environmentReloadRequest is one reload request. Requests made before an
+// attempt starts coalesce; a running attempt's request is immutable.
 type environmentReloadRequest struct {
-	origins               map[EnvironmentReloadOrigin]bool
+	agentOrigin           bool
 	acceptNewConversation bool
 	identity              authn.Identity
 	identityPresent       bool
-	running               bool
-	requeued              bool
+	// attempt identifies a running attempt, so a finish after the session's
+	// records were forgotten cannot restore them.
+	attempt uint64
 }
 
-// environmentReloadCoordinator holds pending reloads and the last result per
-// session in memory, and owns the workers that run on-request attempts.
+// merge folds a later request for the same not-yet-run reload into r.
+func (r *environmentReloadRequest) merge(later environmentReloadRequest) {
+	r.agentOrigin = r.agentOrigin || later.agentOrigin
+	r.acceptNewConversation = r.acceptNewConversation || later.acceptNewConversation
+	if later.identityPresent {
+		r.identity, r.identityPresent = later.identity, true
+	}
+}
+
+// environmentReloadContinuation is the undelivered outcome prompt for an
+// agent-requested reload. clientQueueID makes repeated delivery idempotent.
+type environmentReloadContinuation struct {
+	clientQueueID string
+	result        *dto.SessionEnvironmentReloadResult
+	delivering    bool
+}
+
+// environmentReloadCoordinator holds reload requests, undelivered agent
+// continuations, and the last result per session in memory, and owns the
+// workers that run on-request attempts.
 type environmentReloadCoordinator struct {
-	mu      sync.Mutex
-	pending map[string]*environmentReloadRequest
-	last    map[string]*dto.SessionEnvironmentReloadResult
-	workers sync.WaitGroup
-	ctx     context.Context
-	cancel  context.CancelFunc
-	stopped bool
+	mu            sync.Mutex
+	waiting       map[string]*environmentReloadRequest
+	running       map[string]environmentReloadRequest
+	continuations map[string]environmentReloadContinuation
+	last          map[string]*dto.SessionEnvironmentReloadResult
+	workers       sync.WaitGroup
+	ctx           context.Context
+	cancel        context.CancelFunc
+	stopped       bool
+	attempts      uint64
 }
 
-func (c *environmentReloadCoordinator) enqueue(sessionID string, origin EnvironmentReloadOrigin, acceptNew bool, identity authn.Identity, identityPresent bool) {
+func (c *environmentReloadCoordinator) enqueue(sessionID string, request environmentReloadRequest) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.pending == nil {
-		c.pending = make(map[string]*environmentReloadRequest)
+	if c.waiting == nil {
+		c.waiting = make(map[string]*environmentReloadRequest)
 	}
-	request := c.pending[sessionID]
-	if request == nil {
-		request = &environmentReloadRequest{origins: make(map[EnvironmentReloadOrigin]bool)}
-		c.pending[sessionID] = request
+	if waiting := c.waiting[sessionID]; waiting != nil {
+		waiting.merge(request)
+		return
 	}
-	if request.running {
-		request.requeued = true
-	}
-	request.origins[origin] = true
-	request.acceptNewConversation = request.acceptNewConversation || acceptNew
-	if identityPresent {
-		request.identity, request.identityPresent = identity, true
-	}
+	c.waiting[sessionID] = &request
 }
 
-// begin claims the pending request for sessionID. ok is false when none is
-// pending or an attempt is already running.
+// begin claims the waiting request for sessionID. ok is false when none is
+// waiting, an attempt is already running, or the previous attempt's
+// continuation is not yet queued: a reload would make the session unable to
+// accept it.
 func (c *environmentReloadCoordinator) begin(sessionID string) (environmentReloadRequest, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	request := c.pending[sessionID]
-	if request == nil || request.running {
+	waiting := c.waiting[sessionID]
+	if waiting == nil {
 		return environmentReloadRequest{}, false
 	}
-	request.running = true
-	request.requeued = false
-	return *request, true
+	if _, undelivered := c.continuations[sessionID]; undelivered {
+		return environmentReloadRequest{}, false
+	}
+	if _, running := c.running[sessionID]; running {
+		return environmentReloadRequest{}, false
+	}
+	if c.running == nil {
+		c.running = make(map[string]environmentReloadRequest)
+	}
+	c.attempts++
+	request := *waiting
+	request.attempt = c.attempts
+	c.running[sessionID] = request
+	delete(c.waiting, sessionID)
+	return request, true
 }
 
-// finish ends an attempt. A busy attempt keeps the request pending; a request
-// made while the attempt ran stays pending for the next settle point.
-func (c *environmentReloadCoordinator) finish(sessionID string, result *dto.SessionEnvironmentReloadResult) {
+// finish ends attempt. A busy attempt (nil result) waits again, merged with
+// requests made meanwhile. A completed agent-requested attempt leaves its
+// continuation for delivery, so the workflow barrier never lapses in between.
+// An attempt whose session records were forgotten changes nothing.
+func (c *environmentReloadCoordinator) finish(sessionID string, attempt uint64, result *dto.SessionEnvironmentReloadResult) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	request := c.pending[sessionID]
-	if request == nil {
+	request, ok := c.running[sessionID]
+	if !ok || request.attempt != attempt {
 		return
 	}
-	request.running = false
+	delete(c.running, sessionID)
 	if result == nil {
+		if later := c.waiting[sessionID]; later != nil {
+			request.merge(*later)
+		}
+		if c.waiting == nil {
+			c.waiting = make(map[string]*environmentReloadRequest)
+		}
+		c.waiting[sessionID] = &request
 		return
 	}
 	if c.last == nil {
 		c.last = make(map[string]*dto.SessionEnvironmentReloadResult)
 	}
-	c.last[sessionID] = result
-	if !request.requeued {
-		delete(c.pending, sessionID)
+	stored := *result
+	stored.ID = uuid.NewString()
+	c.last[sessionID] = &stored
+	if request.agentOrigin {
+		if c.continuations == nil {
+			c.continuations = make(map[string]environmentReloadContinuation)
+		}
+		c.continuations[sessionID] = environmentReloadContinuation{clientQueueID: stored.ID, result: &stored}
+	}
+}
+
+// claimContinuation returns the session's undelivered continuation for one
+// delivery. It stays recorded, holding turn completion and later attempts,
+// until finishContinuation removes it or releaseContinuation returns it for a
+// retry. ok is false when none is recorded or another delivery holds it.
+func (c *environmentReloadCoordinator) claimContinuation(sessionID string) (environmentReloadContinuation, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	continuation, ok := c.continuations[sessionID]
+	if !ok || continuation.delivering {
+		return environmentReloadContinuation{}, false
+	}
+	continuation.delivering = true
+	c.continuations[sessionID] = continuation
+	return continuation, true
+}
+
+// finishContinuation removes a delivered or no longer deliverable
+// continuation, unless a newer one replaced it.
+func (c *environmentReloadCoordinator) finishContinuation(sessionID, clientQueueID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.continuations[sessionID].clientQueueID == clientQueueID {
+		delete(c.continuations, sessionID)
+	}
+}
+
+// releaseContinuation returns a claimed continuation for a later retry.
+func (c *environmentReloadCoordinator) releaseContinuation(sessionID, clientQueueID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if continuation, ok := c.continuations[sessionID]; ok && continuation.clientQueueID == clientQueueID {
+		continuation.delivering = false
+		c.continuations[sessionID] = continuation
 	}
 }
 
 func (c *environmentReloadCoordinator) snapshot(sessionID string) (pending, running bool, origin string, last *dto.SessionEnvironmentReloadResult) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if request := c.pending[sessionID]; request != nil {
-		pending, running = true, request.running
+	waiting := c.waiting[sessionID]
+	inFlight, running := c.running[sessionID]
+	pending = running || waiting != nil
+	if pending {
 		origin = string(EnvironmentReloadOriginUser)
-		if request.origins[EnvironmentReloadOriginAgent] {
+		if (running && inFlight.agentOrigin) || (waiting != nil && waiting.agentOrigin) {
 			origin = string(EnvironmentReloadOriginAgent)
 		}
 	}
 	return pending, running, origin, c.last[sessionID]
 }
 
-func (c *environmentReloadCoordinator) pendingSessions() []string {
+// settleWork lists sessions with a waiting reload and sessions with an
+// undelivered continuation.
+func (c *environmentReloadCoordinator) settleWork() (reloads, continuations []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	sessions := make([]string, 0, len(c.pending))
-	for sessionID, request := range c.pending {
-		if !request.running {
-			sessions = append(sessions, sessionID)
+	for sessionID := range c.waiting {
+		if _, running := c.running[sessionID]; !running {
+			reloads = append(reloads, sessionID)
 		}
 	}
-	return sessions
+	for sessionID := range c.continuations {
+		continuations = append(continuations, sessionID)
+	}
+	return reloads, continuations
+}
+
+// forget drops every reload record for a session whose execution ended.
+func (c *environmentReloadCoordinator) forget(sessionID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	delete(c.waiting, sessionID)
+	delete(c.running, sessionID)
+	delete(c.continuations, sessionID)
+	delete(c.last, sessionID)
 }
 
 // spawn runs fn on a worker owned by the coordinator. It does nothing after stop.
@@ -213,24 +309,38 @@ func (s *Service) RequestEnvironmentReload(ctx context.Context, sessionID string
 		return ErrEnvironmentReloadUnavailable
 	}
 	identity, identityPresent := authn.IdentityFromContext(ctx)
-	s.envReloads.enqueue(sessionID, origin, acceptNewConversation, identity, identityPresent)
+	s.envReloads.enqueue(sessionID, environmentReloadRequest{
+		agentOrigin:           origin == EnvironmentReloadOriginAgent,
+		acceptNewConversation: acceptNewConversation,
+		identity:              identity,
+		identityPresent:       identityPresent,
+	})
 	s.refreshSessionEnvironments(ctx, []string{sessionID})
 	s.scheduleEnvironmentReload(sessionID)
 	return nil
 }
 
-// scheduleEnvironmentReload attempts a pending reload on a coordinator worker.
+// scheduleEnvironmentReload attempts a waiting reload and delivers an
+// undelivered continuation on a coordinator worker.
 func (s *Service) scheduleEnvironmentReload(sessionID string) {
 	s.envReloads.spawn(func(ctx context.Context) {
 		s.attemptEnvironmentReload(ctx, sessionID)
+		s.deliverEnvironmentReloadContinuation(ctx, sessionID)
 	})
 }
 
-// runPendingEnvironmentReloads retries every pending reload. The idle reaper
-// tick calls it as the settle fallback.
+// runPendingEnvironmentReloads retries every waiting reload and undelivered
+// continuation. The idle reaper tick calls it as the settle fallback.
 func (s *Service) runPendingEnvironmentReloads(ctx context.Context) {
-	for _, sessionID := range s.envReloads.pendingSessions() {
+	s.pruneEndedSessionEnvironments(ctx, nil)
+	reloads, _ := s.envReloads.settleWork()
+	for _, sessionID := range reloads {
 		s.attemptEnvironmentReload(ctx, sessionID)
+	}
+	// Re-list so continuations from the attempts above are delivered now.
+	_, continuations := s.envReloads.settleWork()
+	for _, sessionID := range continuations {
+		s.deliverEnvironmentReloadContinuation(ctx, sessionID)
 	}
 }
 
@@ -242,15 +352,10 @@ func (s *Service) attemptEnvironmentReload(ctx context.Context, sessionID string
 	if request.identityPresent {
 		ctx = authn.WithIdentity(ctx, request.identity)
 	}
-	result := s.runEnvironmentReload(ctx, sessionID, request)
-	s.envReloads.finish(sessionID, result)
-	if result == nil {
-		return
-	}
 	s.refreshSessionEnvironments(ctx, []string{sessionID})
-	if request.origins[EnvironmentReloadOriginAgent] {
-		s.deliverEnvironmentReloadContinuation(ctx, sessionID, result)
-	}
+	result := s.runEnvironmentReload(ctx, sessionID, request)
+	s.envReloads.finish(sessionID, request.attempt, result)
+	s.refreshSessionEnvironments(ctx, []string{sessionID})
 }
 
 // runEnvironmentReload returns nil when the session is busy and the request
@@ -267,23 +372,20 @@ func (s *Service) runEnvironmentReload(ctx context.Context, sessionID string, re
 	if mode != agentruntime.EnvironmentReloadRestore && mode != agentruntime.EnvironmentReloadNewConversation {
 		return failedEnvironmentReload(ErrEnvironmentReloadUnavailable)
 	}
-	release, session, settled := s.admitEnvironmentReload(ctx, sessionID)
-	if !settled {
+	release, session, claimed := s.claimSettledSessionForReload(ctx, sessionID)
+	if !claimed {
 		return nil
 	}
-	if mode == agentruntime.EnvironmentReloadNewConversation {
-		// The context-reset path takes the session lifecycle lock itself.
-		release()
-	} else {
-		defer release()
-	}
-	s.updateTaskSessionState(ctx, session.TaskID, sessionID, models.TaskSessionStateStarting, "", false, session)
+	defer release()
 	reloadResult, err := s.reloadSessionEnvironment(ctx, session, reloader, mode)
 	s.setSessionWaitingForInput(ctx, session.TaskID, sessionID)
 	if err != nil {
+		// Helper and secret errors can echo submitted values, so only the
+		// sanitized code is logged.
+		failed := failedEnvironmentReload(err)
 		s.logger.Warn("environment reload failed",
-			zap.String("session_id", sessionID), zap.String("mode", string(mode)), zap.Error(err))
-		return failedEnvironmentReload(err)
+			zap.String("session_id", sessionID), zap.String("mode", string(mode)), zap.String("code", failed.Code))
+		return failed
 	}
 	if mode == agentruntime.EnvironmentReloadNewConversation {
 		s.createContextResetMessage(ctx, session.TaskID, sessionID)
@@ -295,26 +397,31 @@ func (s *Service) runEnvironmentReload(ctx context.Context, sessionID string, re
 	return result
 }
 
-// admitEnvironmentReload takes the session lifecycle lock and, under prompt
-// admission, confirms the session is settled. The returned release frees the
-// lifecycle lock. settled is false when the session is busy.
-func (s *Service) admitEnvironmentReload(ctx context.Context, sessionID string) (func(), *models.TaskSession, bool) {
+// claimSettledSessionForReload takes the session lifecycle lock and, under
+// prompt admission, moves a settled session to STARTING so no prompt can
+// start a turn during the reload. The returned release frees the lifecycle
+// lock. claimed is false when the session is busy.
+func (s *Service) claimSettledSessionForReload(ctx context.Context, sessionID string) (func(), *models.TaskSession, bool) {
 	release, acquired := s.tryAcquireSessionLifecycleLock(sessionID)
 	if !acquired {
 		return nil, nil, false
 	}
 	var session *models.TaskSession
-	settled := false
 	err := s.withSessionPromptAdmission(ctx, sessionID, func(admittedCtx context.Context) error {
 		current, err := s.repo.GetTaskSession(admittedCtx, sessionID)
 		if err != nil || current == nil || current.State != models.TaskSessionStateWaitingForInput ||
-			s.isSessionResetInProgress(sessionID) || s.sessionHasKnownIdleWork(admittedCtx, sessionID) {
+			s.isSessionResetInProgress(sessionID) || s.sessionHasAgentWork(admittedCtx, sessionID) {
 			return err
 		}
-		session, settled = current, true
+		updated, changed := s.updateTaskSessionStateWithHook(
+			admittedCtx, current.TaskID, sessionID, models.TaskSessionStateStarting, "", false, nil, current,
+		)
+		if changed && updated != nil {
+			session = updated
+		}
 		return nil
 	})
-	if err != nil || !settled {
+	if err != nil || session == nil {
 		release()
 		return nil, nil, false
 	}
@@ -323,16 +430,24 @@ func (s *Service) admitEnvironmentReload(ctx context.Context, sessionID string) 
 
 // reloadSessionEnvironment runs the lifecycle reload behind the same event
 // fence a context reset uses. A new-conversation reload also replaces the
-// native conversation identity through the context-reset path.
+// native conversation identity through the context-reset path. The caller
+// holds the session lifecycle lock.
 func (s *Service) reloadSessionEnvironment(ctx context.Context, session *models.TaskSession, reloader SessionEnvironmentReloader, mode agentruntime.EnvironmentReloadMode) (agentruntime.EnvironmentReloadResult, error) {
 	var result agentruntime.EnvironmentReloadResult
+	reloaded := false
 	reload := func(ctx context.Context, _ string) error {
+		reloaded = true
 		var err error
 		result, err = reloader.ReloadAgentEnvironment(ctx, session.ID, mode)
 		return err
 	}
 	if mode == agentruntime.EnvironmentReloadNewConversation {
-		_, err := s.resetAgentContextWithProviderOperation(ctx, session.TaskID, session, environmentReloadStepName, reload)
+		_, err := s.resetAgentContextHoldingLifecycleLock(ctx, session.TaskID, session, environmentReloadStepName, reload,
+			func(executionID string, err error) (string, error) { return executionID, err })
+		if err == nil && !reloaded {
+			// The execution ended before the reset reached the agent.
+			err = ErrEnvironmentReloadUnavailable
+		}
 		return result, err
 	}
 	keepFenced := s.isSessionResetInProgress(session.ID)
@@ -345,31 +460,48 @@ func (s *Service) reloadSessionEnvironment(ctx context.Context, session *models.
 	return result, reload(ctx, "")
 }
 
-func failedEnvironmentReload(err error) *dto.SessionEnvironmentReloadResult {
-	code, message := environmentReloadFailure(err)
-	return &dto.SessionEnvironmentReloadResult{Status: environmentReloadFailed, Code: code, Error: message}
+const (
+	environmentReloadCodeRestoreFailed     = "restore_failed"
+	environmentReloadCodeRestartFailed     = "restart_failed"
+	environmentReloadCodeSecretUnavailable = "secret_unavailable"
+)
+
+// environmentReloadFailedAfterStop reports a failure that happened after the
+// previous agent process stopped, so it no longer runs the old environment.
+func environmentReloadFailedAfterStop(code string) bool {
+	return code == environmentReloadCodeRestoreFailed || code == environmentReloadCodeRestartFailed
 }
 
-// environmentReloadFailure maps a reload error to a stable code and a message
-// that carries no secret value or identity.
-func environmentReloadFailure(err error) (string, string) {
+// failedEnvironmentReload maps a reload error to a stable code, a message that
+// carries no secret value or identity, and the key a conflict or unavailable
+// secret is about. Key names are safe to show; values and secret IDs are not.
+func failedEnvironmentReload(err error) *dto.SessionEnvironmentReloadResult {
+	result := &dto.SessionEnvironmentReloadResult{Status: environmentReloadFailed}
 	var conflict *runtimeenv.ConflictError
+	var secret *runtimeenv.SecretError
 	switch {
 	case errors.As(err, &conflict):
-		return "conflict", conflict.Error()
+		result.Code, result.Error, result.Key = "conflict", conflict.Error(), conflict.Key
+	case errors.As(err, &secret):
+		result.Code, result.Error, result.Key = environmentReloadCodeSecretUnavailable, secret.Error(), secret.Key
 	case errors.Is(err, agentruntime.ErrAgentctlUpgradeRequired):
-		return "agentctl_upgrade_required", agentruntime.ErrAgentctlUpgradeRequired.Error()
+		result.Code, result.Error = "agentctl_upgrade_required", agentruntime.ErrAgentctlUpgradeRequired.Error()
 	case errors.Is(err, agentruntime.ErrEnvironmentReloadRestoreFailed):
-		return "restore_failed", agentruntime.ErrEnvironmentReloadRestoreFailed.Error()
+		result.Code, result.Error = environmentReloadCodeRestoreFailed, agentruntime.ErrEnvironmentReloadRestoreFailed.Error()
+	case errors.Is(err, agentruntime.ErrEnvironmentReloadRestartFailed):
+		result.Code, result.Error = environmentReloadCodeRestartFailed, agentruntime.ErrEnvironmentReloadRestartFailed.Error()
+	case errors.Is(err, agentruntime.ErrEnvironmentReloadAuthChanged):
+		result.Code, result.Error = "auth_changed", agentruntime.ErrEnvironmentReloadAuthChanged.Error()
 	case errors.Is(err, agentruntime.ErrProfileSecretUnavailable):
-		return "secret_unavailable", "a bound secret is missing or not available to this session"
+		result.Code, result.Error = environmentReloadCodeSecretUnavailable, "a bound secret is missing or not available to this session"
 	case errors.Is(err, ErrEnvironmentReloadConfirmationRequired):
-		return "confirmation_required", ErrEnvironmentReloadConfirmationRequired.Error()
+		result.Code, result.Error = "confirmation_required", ErrEnvironmentReloadConfirmationRequired.Error()
 	case errors.Is(err, ErrEnvironmentReloadUnavailable), errors.Is(err, agentruntime.ErrEnvironmentReloadUnavailable):
-		return "unavailable", ErrEnvironmentReloadUnavailable.Error()
+		result.Code, result.Error = "unavailable", ErrEnvironmentReloadUnavailable.Error()
 	default:
-		return "reload_failed", "Kandev could not apply the current environment"
+		result.Code, result.Error = "reload_failed", "Kandev could not apply the current environment"
 	}
+	return result
 }
 
 // environmentReloadProjection describes reload availability and progress.
@@ -389,21 +521,28 @@ func (s *Service) environmentReloadProjection(ctx context.Context, sessionID str
 	return projection
 }
 
-// hasPending reports whether sessionID has a reload waiting to run.
-func (c *environmentReloadCoordinator) hasPending(sessionID string) bool {
+// hasSettleWork reports whether sessionID has a waiting reload or an
+// undelivered continuation.
+func (c *environmentReloadCoordinator) hasSettleWork(sessionID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	request := c.pending[sessionID]
-	return request != nil && !request.running
+	_, continuation := c.continuations[sessionID]
+	return c.waiting[sessionID] != nil || continuation
 }
 
-// hasPendingFromAgent reports whether sessionID has an agent-requested reload
-// waiting to run.
-func (c *environmentReloadCoordinator) hasPendingFromAgent(sessionID string) bool {
+// holdsTurnComplete reports whether an agent-requested reload for sessionID
+// is waiting, running, or has not yet handed its continuation to the queue.
+func (c *environmentReloadCoordinator) holdsTurnComplete(sessionID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	request := c.pending[sessionID]
-	return request != nil && !request.running && request.origins[EnvironmentReloadOriginAgent]
+	if waiting := c.waiting[sessionID]; waiting != nil && waiting.agentOrigin {
+		return true
+	}
+	if running, ok := c.running[sessionID]; ok && running.agentOrigin {
+		return true
+	}
+	_, continuation := c.continuations[sessionID]
+	return continuation
 }
 
 // subscribeEnvironmentReloadSettle attempts pending reloads when a session
@@ -412,15 +551,18 @@ func (s *Service) subscribeEnvironmentReloadSettle() {
 	if s.eventBus == nil {
 		return
 	}
-	_, err := s.eventBus.Subscribe(events.TaskSessionStateChanged, func(_ context.Context, event *bus.Event) error {
+	_, err := s.eventBus.Subscribe(events.TaskSessionStateChanged, func(ctx context.Context, event *bus.Event) error {
 		data, ok := event.Data.(map[string]interface{})
 		if !ok {
 			return nil
 		}
 		sessionID, _ := data[metaKeySessionID].(string)
 		state, _ := data[metaKeyNewState].(string)
-		if state == string(models.TaskSessionStateWaitingForInput) && s.envReloads.hasPending(sessionID) {
+		if state == string(models.TaskSessionStateWaitingForInput) && s.envReloads.hasSettleWork(sessionID) {
 			s.scheduleEnvironmentReload(sessionID)
+		}
+		if isTerminalSessionState(models.TaskSessionState(state)) {
+			s.clearSessionEnvironment(ctx, sessionID)
 		}
 		return nil
 	})

@@ -49,7 +49,9 @@ type SessionEnvironment struct {
 	Status  string                     `json:"status"`
 	Changes []SessionEnvironmentChange `json:"changes,omitempty"`
 	Error   string                     `json:"error,omitempty"`
-	Reload  *SessionEnvironmentReload  `json:"reload,omitempty"`
+	// Key names the conflicting key of an invalid environment.
+	Key    string                    `json:"key,omitempty"`
+	Reload *SessionEnvironmentReload `json:"reload,omitempty"`
 }
 
 // SessionEnvironmentReload reports how the session can reload and the state
@@ -65,10 +67,15 @@ type SessionEnvironmentReload struct {
 // SessionEnvironmentReloadResult is the outcome of the last reload. Code is
 // stable for clients; Error is a sanitized message.
 type SessionEnvironmentReloadResult struct {
-	Status  string                     `json:"status"`
-	Mode    string                     `json:"mode,omitempty"`
-	Code    string                     `json:"code,omitempty"`
-	Error   string                     `json:"error,omitempty"`
+	// ID identifies one finished attempt, so clients can tell repeated
+	// identical outcomes apart.
+	ID     string `json:"id,omitempty"`
+	Status string `json:"status"`
+	Mode   string `json:"mode,omitempty"`
+	Code   string `json:"code,omitempty"`
+	Error  string `json:"error,omitempty"`
+	// Key names the environment key a conflict or secret failure is about.
+	Key     string                     `json:"key,omitempty"`
 	Changes []SessionEnvironmentChange `json:"changes,omitempty"`
 }
 

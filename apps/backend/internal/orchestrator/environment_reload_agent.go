@@ -71,7 +71,7 @@ func (s *Service) RequestAgentEnvironmentReload(ctx context.Context, taskID, ses
 // transitions while an agent-requested reload is pending. Any pending step
 // signal stays for the continuation turn's completion.
 func (s *Service) turnCompleteBlockedByEnvironmentReload(ctx context.Context, taskID, sessionID string, session *models.TaskSession) bool {
-	if !s.envReloads.hasPendingFromAgent(sessionID) {
+	if !s.envReloads.holdsTurnComplete(sessionID) {
 		return false
 	}
 	s.logger.Info("deferring on_turn_complete while an agent-requested environment reload is pending",
@@ -81,29 +81,53 @@ func (s *Service) turnCompleteBlockedByEnvironmentReload(ctx context.Context, ta
 	return true
 }
 
-// deliverEnvironmentReloadContinuation queues one Kandev-authored prompt
-// that tells the agent the reload outcome, and dispatches it when the
-// session is promptable.
-func (s *Service) deliverEnvironmentReloadContinuation(ctx context.Context, sessionID string, result *dto.SessionEnvironmentReloadResult) {
+// environmentReloadContinuationStates are the session states in which an
+// agent continuation is still relevant. A stopped or ended session drops it.
+var environmentReloadContinuationStates = []string{
+	string(models.TaskSessionStateWaitingForInput),
+	string(models.TaskSessionStateRunning),
+}
+
+// deliverEnvironmentReloadContinuation queues the Kandev-authored prompt that
+// tells the agent its reload outcome, and dispatches it when the session is
+// promptable. A failed queue insert keeps the continuation for the next
+// settle point; the client queue ID makes the retry idempotent.
+func (s *Service) deliverEnvironmentReloadContinuation(ctx context.Context, sessionID string) {
 	if s.messageQueue == nil {
 		return
 	}
+	continuation, ok := s.envReloads.claimContinuation(sessionID)
+	if !ok {
+		return
+	}
 	session, err := s.repo.GetTaskSession(ctx, sessionID)
-	if err != nil || session == nil {
-		s.logger.Warn("environment reload continuation: session not found", zap.String("session_id", sessionID), zap.Error(err))
+	if err != nil {
+		s.logger.Warn("environment reload continuation: read session, will retry", zap.String("session_id", sessionID), zap.Error(err))
+		s.envReloads.releaseContinuation(sessionID, continuation.clientQueueID)
+		return
+	}
+	if session == nil {
+		s.envReloads.finishContinuation(sessionID, continuation.clientQueueID)
 		return
 	}
 	identity, err := s.messageQueue.ResolveSessionIdentity(ctx, session.TaskID, sessionID)
-	if err != nil {
-		s.logger.Warn("environment reload continuation: resolve queue identity", zap.String("session_id", sessionID), zap.Error(err))
+	if err == nil {
+		_, _, err = s.messageQueue.QueueMessageWithMetadataForSessionWithClientQueueIDInStates(
+			ctx, identity, continuation.clientQueueID, environmentReloadContinuationPrompt(continuation.result), "",
+			messagequeue.QueuedByServer, false, nil, nil, nil, environmentReloadContinuationStates,
+		)
+	}
+	switch {
+	case errors.Is(err, messagequeue.ErrSessionStateNotAdmissible):
+		s.logger.Info("environment reload continuation dropped: session is no longer active", zap.String("session_id", sessionID))
+		s.envReloads.finishContinuation(sessionID, continuation.clientQueueID)
+		return
+	case err != nil:
+		s.logger.Warn("environment reload continuation: queue prompt, will retry", zap.String("session_id", sessionID), zap.Error(err))
+		s.envReloads.releaseContinuation(sessionID, continuation.clientQueueID)
 		return
 	}
-	if _, err := s.messageQueue.QueueMessageWithMetadataForSession(
-		ctx, identity, environmentReloadContinuationPrompt(result), "", messagequeue.QueuedByServer, false, nil, nil,
-	); err != nil {
-		s.logger.Warn("environment reload continuation: queue prompt", zap.String("session_id", sessionID), zap.Error(err))
-		return
-	}
+	s.envReloads.finishContinuation(sessionID, continuation.clientQueueID)
 	s.publishQueueStatusEventForIdentity(ctx, identity)
 	if _, err := s.drainQueuedMessageForPromptableSessionForIdentity(ctx, identity); err != nil {
 		s.logger.Warn("environment reload continuation: dispatch prompt", zap.String("session_id", sessionID), zap.Error(err))
@@ -112,6 +136,10 @@ func (s *Service) deliverEnvironmentReloadContinuation(ctx context.Context, sess
 
 func environmentReloadContinuationPrompt(result *dto.SessionEnvironmentReloadResult) string {
 	if result.Status != environmentReloadSucceeded {
+		if environmentReloadFailedAfterStop(result.Code) {
+			return fmt.Sprintf("Kandev stopped the agent to reload this session's environment, but the reload did not finish: %s. "+
+				"Check which environment values are present before relying on them. Continue your work.", result.Error)
+		}
 		return fmt.Sprintf("Kandev could not reload this session's environment: %s. "+
 			"You are still running with the previous environment. Continue your work.", result.Error)
 	}

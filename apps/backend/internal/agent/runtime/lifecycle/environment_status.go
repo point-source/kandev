@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	"go.uber.org/zap"
 
 	runtimeenv "github.com/kandev/kandev/internal/agent/runtime/environment"
+	"github.com/kandev/kandev/internal/executors/authmode"
 	"github.com/kandev/kandev/internal/task/models"
 )
 
@@ -25,11 +27,15 @@ type EnvironmentStatus struct {
 	Status  string              `json:"status"`
 	Changes []runtimeenv.Change `json:"changes,omitempty"`
 	Error   string              `json:"error,omitempty"`
+	// Key names the conflicting key of an invalid environment.
+	Key string `json:"key,omitempty"`
 }
 
 // environmentScope names the configuration sources that supply bindings to a
 // session: attached repositories, the executor profile, and the agent profile.
 type environmentScope struct {
+	// execution supplies the launch auth policy that drops provider keys.
+	execution         *AgentExecution
 	taskID            string
 	sessionID         string
 	workspaceID       string
@@ -37,12 +43,19 @@ type environmentScope struct {
 	agentProfileID    string
 }
 
-func executionEnvironmentScope(execution *AgentExecution) environmentScope {
-	agentProfileID := execution.ExecutionProfileID
-	if agentProfileID == "" {
-		agentProfileID = execution.AgentProfileID
+// executionEnvironmentScope reads the execution's scope. A restart rewrites
+// ExecutionProfileID under the store lock, so a registered execution is read
+// under the store read lock.
+func (m *Manager) executionEnvironmentScope(execution *AgentExecution) environmentScope {
+	var agentProfileID string
+	read := func(current *AgentExecution) {
+		agentProfileID = firstNonEmpty(current.ExecutionProfileID, current.AgentProfileID)
+	}
+	if err := m.executionStore.WithRLock(execution.ID, read); err != nil {
+		read(execution)
 	}
 	return environmentScope{
+		execution:         execution,
 		taskID:            execution.TaskID,
 		sessionID:         execution.SessionID,
 		workspaceID:       execution.WorkspaceID,
@@ -56,6 +69,20 @@ func executionEnvironmentScope(execution *AgentExecution) environmentScope {
 type environmentSources struct {
 	executorProfile *models.ExecutorProfile
 	agentProfile    *AgentProfileInfo
+	// repositories replaces the repository binding read when repositoriesKnown.
+	repositories      []runtimeenv.Definition
+	repositoriesKnown bool
+}
+
+// repositoryDefinitions returns the repository-bound definitions.
+func repositoryDefinitions(definitions []runtimeenv.Definition) []runtimeenv.Definition {
+	var repositories []runtimeenv.Definition
+	for _, definition := range definitions {
+		if runtimeenv.IsRepositoryOrigin(definition.Origin) {
+			repositories = append(repositories, definition)
+		}
+	}
+	return repositories
 }
 
 // configuredEnvironmentDefinitions rebuilds the operator-configured binding
@@ -66,11 +93,15 @@ func (m *Manager) configuredEnvironmentDefinitions(ctx context.Context, scope en
 	if len(loaded) > 0 {
 		sources = loaded[0]
 	}
-	definitions, err := m.repositoryEnvironmentDefinitions(ctx, scope.taskID, scope.workspaceID)
-	if err != nil {
-		return nil, err
+	definitions := slices.Clone(sources.repositories)
+	if !sources.repositoriesKnown {
+		var err error
+		if definitions, err = m.repositoryEnvironmentDefinitions(ctx, scope.taskID, scope.workspaceID); err != nil {
+			return nil, err
+		}
 	}
 	executorProfile := sources.executorProfile
+	var err error
 	if executorProfile == nil && m.executorProfileReader != nil {
 		if profileID := m.terminalExecutorProfileID(ctx, scope.sessionID, scope.taskEnvironmentID); profileID != "" {
 			if executorProfile, err = m.executorProfileReader.GetExecutorProfile(ctx, profileID); err != nil {
@@ -88,7 +119,27 @@ func (m *Manager) configuredEnvironmentDefinitions(ctx context.Context, scope en
 	if agentProfile != nil {
 		appendProfileDefinitions(&definitions, agentProfile.EnvVars, runtimeenv.OriginAgentProfile)
 	}
-	return definitions, nil
+	if scope.execution != nil && scope.execution.preferredShellEnvironment() != nil {
+		definitions = withoutPreferredShellProfileDefinitions(definitions)
+	}
+	return m.withoutLaunchDroppedProviderDefinitions(scope.execution, definitions)
+}
+
+// withoutLaunchDroppedProviderDefinitions removes provider bindings that
+// launch drops for the execution's auth policy, so they never mark it stale.
+func (m *Manager) withoutLaunchDroppedProviderDefinitions(execution *AgentExecution, definitions []runtimeenv.Definition) ([]runtimeenv.Definition, error) {
+	if execution == nil || (execution.LLMProxy == nil && execution.AgentAuthMode != authmode.Executor) {
+		return definitions, nil
+	}
+	agentConfig, err := m.getAgentConfigForExecution(execution)
+	if err != nil {
+		return nil, fmt.Errorf("load agent config: %w", err)
+	}
+	if execution.LLMProxy != nil {
+		return filterProxyProviderDefinitions(definitions,
+			agentProviderEnvKeysForPolicy(agentConfig, execution.AgentAuthMode, execution.LLMProxy, nil)), nil
+	}
+	return filterExecutorModeProviderDefinitions(definitions, agentConfig), nil
 }
 
 func (m *Manager) configuredEnvironmentFingerprint(ctx context.Context, scope environmentScope) (runtimeenv.Fingerprint, error) {
@@ -103,10 +154,18 @@ func (m *Manager) configuredEnvironmentFingerprint(ctx context.Context, scope en
 // resolved environment of execution came from. A failure leaves the applied
 // environment unknown instead of guessing.
 func (m *Manager) captureAppliedEnvironment(ctx context.Context, execution *AgentExecution, loaded ...environmentSources) {
+	readAt, end := m.envChanges.begin()
+	defer end()
+	m.captureAppliedEnvironmentSince(ctx, execution, readAt, loaded...)
+}
+
+// captureAppliedEnvironmentSince records the applied environment of values
+// read after change epoch readAt.
+func (m *Manager) captureAppliedEnvironmentSince(ctx context.Context, execution *AgentExecution, readAt uint64, loaded ...environmentSources) {
 	if execution == nil || execution.TaskID == "" {
 		return
 	}
-	definitions, err := m.configuredEnvironmentDefinitions(ctx, executionEnvironmentScope(execution), loaded...)
+	definitions, err := m.configuredEnvironmentDefinitions(ctx, m.executionEnvironmentScope(execution), loaded...)
 	var fingerprint runtimeenv.Fingerprint
 	if err == nil {
 		fingerprint, err = runtimeenv.ComputeFingerprint(definitions)
@@ -117,7 +176,8 @@ func (m *Manager) captureAppliedEnvironment(ctx context.Context, execution *Agen
 		execution.clearAppliedEnvironment()
 		return
 	}
-	execution.setAppliedEnvironment(fingerprint, m.appliedSlotReferences(ctx, execution, definitions, fingerprint))
+	references := m.appliedSlotReferences(ctx, execution, definitions, fingerprint)
+	execution.setAppliedEnvironment(fingerprint, references, readAt, m.envChanges.since(readAt))
 }
 
 // appliedSlotReferences maps each slot-sourced key to the slot in the task
@@ -166,11 +226,11 @@ func (m *Manager) EnvironmentStatus(ctx context.Context, sessionID string) (Envi
 	if !known {
 		return EnvironmentStatus{Status: EnvironmentStatusUnknown}, true
 	}
-	current, err := m.configuredEnvironmentFingerprint(ctx, executionEnvironmentScope(execution))
+	current, err := m.configuredEnvironmentFingerprint(ctx, m.executionEnvironmentScope(execution))
 	if err != nil {
 		var conflict *runtimeenv.ConflictError
 		if errors.As(err, &conflict) {
-			return EnvironmentStatus{Status: EnvironmentStatusInvalid, Error: conflict.Error()}, true
+			return EnvironmentStatus{Status: EnvironmentStatusInvalid, Error: conflict.Error(), Key: conflict.Key}, true
 		}
 		m.logger.Debug("current environment is unavailable",
 			zap.String("session_id", sessionID), zap.Error(err))
@@ -189,9 +249,10 @@ func (m *Manager) MarkEnvironmentReferencesChanged(refs []string) []string {
 	if len(refs) == 0 {
 		return nil
 	}
+	epoch := m.envChanges.record(refs)
 	sessions := make([]string, 0)
 	for _, execution := range m.executionStore.List() {
-		if execution != nil && execution.markAppliedReferencesChanged(refs) {
+		if execution != nil && execution.markAppliedReferencesChanged(refs, epoch) {
 			sessions = append(sessions, execution.SessionID)
 		}
 	}
@@ -216,6 +277,10 @@ func launchEnvironmentSources(req *LaunchRequest, profileInfo *AgentProfileInfo)
 	sources := environmentSources{executorProfile: &models.ExecutorProfile{}, agentProfile: profileInfo}
 	if req != nil && req.ExecutorProfileResolved {
 		sources.executorProfile.EnvVars = req.ExecutorProfileEnvVars
+	}
+	if req != nil && req.appliedRepositoryDefinitionsKnown {
+		sources.repositories = req.appliedRepositoryDefinitions
+		sources.repositoriesKnown = true
 	}
 	if sources.agentProfile == nil {
 		sources.agentProfile = &AgentProfileInfo{}

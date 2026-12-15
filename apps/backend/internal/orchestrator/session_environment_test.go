@@ -11,6 +11,7 @@ import (
 	"github.com/kandev/kandev/internal/agent/runtime/lifecycle"
 	"github.com/kandev/kandev/internal/events"
 	"github.com/kandev/kandev/internal/events/bus"
+	"github.com/kandev/kandev/internal/orchestrator/dto"
 )
 
 type environmentAgentManager struct {
@@ -146,5 +147,36 @@ func TestSessionEnvironmentProjectionAbsentWithoutLiveExecution(t *testing.T) {
 	svc, _, _ := newEnvironmentTestService(t)
 	if projection := svc.sessionEnvironmentProjection(context.Background(), "missing"); projection != nil {
 		t.Fatalf("projection = %#v, want nil", projection)
+	}
+}
+
+// An execution that ends (idle suspension, stop) must clear the client's
+// projection and the session's last reload result, so a stale action does not
+// stay visible and an old result does not follow a replacement execution.
+func TestSessionEnvironmentClearsProjectionWhenTheExecutionEnds(t *testing.T) {
+	svc, agents, published := newEnvironmentTestService(t)
+	ctx := context.Background()
+	svc.refreshSessionEnvironments(ctx, nil)
+	svc.envReloads.enqueue("session-1", environmentReloadRequest{})
+	request, _ := svc.envReloads.begin("session-1")
+	svc.envReloads.finish("session-1", request.attempt, &dto.SessionEnvironmentReloadResult{Status: environmentReloadSucceeded})
+
+	agents.mu.Lock()
+	delete(agents.statuses, "session-1")
+	agents.mu.Unlock()
+	svc.pruneEndedSessionEnvironments(ctx, nil)
+
+	if len(*published) != 2 {
+		t.Fatalf("published %d events, want the projection then a cleared one", len(*published))
+	}
+	if cleared := (*published)[1]; cleared["session_id"] != "session-1" || cleared["environment"] != nil {
+		t.Fatalf("cleared payload = %#v", cleared)
+	}
+	if _, _, _, last := svc.envReloads.snapshot("session-1"); last != nil {
+		t.Fatalf("last result survived the execution: %#v", last)
+	}
+	svc.pruneEndedSessionEnvironments(ctx, nil)
+	if len(*published) != 2 {
+		t.Fatal("an already cleared session was published again")
 	}
 }

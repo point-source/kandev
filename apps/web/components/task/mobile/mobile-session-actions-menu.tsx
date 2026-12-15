@@ -4,6 +4,7 @@ import { useEffect, useRef, type RefObject } from "react";
 import { IconDotsVertical } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@kandev/ui/button";
+import { controlSizingClassName } from "@kandev/ui/control-sizing";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -127,7 +128,7 @@ export function SessionActionsMenu({
           ref={triggerRef}
           variant="ghost"
           size="icon-sm"
-          className="cursor-pointer h-11 w-11 md:h-7 md:w-7 [@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:w-11"
+          className={controlSizingClassName("icon", "cursor-pointer")}
           {...triggerProps}
           aria-label={t("task:sessionActions")}
         >

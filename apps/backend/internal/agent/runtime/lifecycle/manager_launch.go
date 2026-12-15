@@ -2489,6 +2489,8 @@ func (m *Manager) promoteWorkspaceExecution(ctx context.Context, execution *Agen
 		// environment. The overlay carries the newly resolved managed values
 		// (or destination-owned values filtered by the policy at start).
 		execution.setMetadataValue(runtimeEnvOverlayMetadataKey, cloneStringMap(req.Env))
+		execution.setPreferredShellEnvironment(launchPreferredShellEnvironment(req.Env))
+		m.captureAppliedEnvironment(sharedCtx, execution, launchEnvironmentSources(req, profileInfo))
 		// Workspace-only executions can be created from a session row that stores
 		// the task assignee. The launch request carries the acting Office identity,
 		// so persist it only after the final agent-launch admission succeeds.
@@ -2660,6 +2662,8 @@ func (m *Manager) launchInternal(ctx context.Context, req *LaunchRequest) (*Agen
 		m.publishLaunchPrepareCompleted(req, nil, progressRecorder, workspacePath, false, err)
 		return nil, err
 	}
+	envReadAt, endEnvCapture := m.envChanges.begin()
+	defer endEnvCapture()
 	finalEnv, err := m.buildEnvForExecution(ctx, executionID, &reqWithWorktree, agentConfig, profileInfo)
 	if err != nil {
 		m.publishLaunchPrepareCompleted(req, nil, progressRecorder, workspacePath, false, err)
@@ -2670,6 +2674,10 @@ func (m *Manager) launchInternal(ctx context.Context, req *LaunchRequest) (*Agen
 		return nil, err
 	}
 	reqWithWorktree.Env = finalEnv
+	if reqWithWorktree.EnvironmentResolutionRequired {
+		reqWithWorktree.appliedRepositoryDefinitions = repositoryDefinitions(reqWithWorktree.EnvironmentDefinitions)
+		reqWithWorktree.appliedRepositoryDefinitionsKnown = true
+	}
 	reqWithWorktree.EnvironmentDefinitions = nil
 	reqWithWorktree.EnvironmentResolutionRequired = false
 	reqWithWorktree.EnvironmentFinalized = true
@@ -2797,7 +2805,8 @@ func (m *Manager) launchInternal(ctx context.Context, req *LaunchRequest) (*Agen
 	}
 	prepResult = mergePreparationAttemptResult(prepResult, progressRecorder, workspacePath)
 	execution.PrepareResult = prepResult
-	m.captureAppliedEnvironment(ctx, execution, launchEnvironmentSources(&reqWithWorktree, profileInfo))
+	execution.setPreferredShellEnvironment(launchPreferredShellEnvironment(req.Env))
+	m.captureAppliedEnvironmentSince(ctx, execution, envReadAt, launchEnvironmentSources(&reqWithWorktree, profileInfo))
 	if reqWithWorktree.IsPassthrough {
 		execution.prepareProgressRecorder = progressRecorder
 	} else {

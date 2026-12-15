@@ -182,6 +182,10 @@ vi.mock("@/components/integrations/registered-change-request-status", () => ({
   ),
 }));
 
+vi.mock("./environment-reload/passthrough-environment-notice", () => ({
+  PassthroughEnvironmentNotice: () => null,
+}));
+
 vi.mock("./chat/pr-archive-banners", () => ({
   PRMergedBanner: () => null,
 }));

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -389,10 +390,14 @@ type Manager struct {
 	// attachment.go). Zero value correctly starts an instance detached.
 	attach attachTracker
 	// turnOutcomeMu guards recorder wiring independently of lifecycle transitions.
-	turnOutcomeMu            sync.RWMutex
-	turnOutcomeRecorder      TurnOutcomeRecorder
-	turnOutcomeInstanceID    string
-	startMu                  sync.Mutex
+	turnOutcomeMu         sync.RWMutex
+	turnOutcomeRecorder   TurnOutcomeRecorder
+	turnOutcomeInstanceID string
+	startMu               sync.Mutex
+	// removedEnv lists binding keys configure removed. Guarded by removedEnvMu,
+	// a leaf lock.
+	removedEnvMu             sync.Mutex
+	removedEnv               []string
 	credentialImport         bool // guarded by startMu
 	credentialImportBlocked  bool // guarded by startMu; held after uncertain process cleanup
 	credentialStoreLock      *os.File
@@ -3273,6 +3278,7 @@ func (m *Manager) startAgentShell() {
 func (m *Manager) buildShellConfigWithAgentEnv(agentEnv []string) (shell.Config, error) {
 	shellCfg := shell.DefaultConfig(m.cfg.WorkDir)
 	shellCfg.ShellCommand = preferredShellCommand(agentEnv)
+	shellCfg.UnsetEnv = m.removedEnvSnapshot()
 	var err error
 	shellCfg.Env, err = mergeAgentEnvIntoShellConfigWithError(agentEnv, nil)
 	if err != nil {
@@ -3286,6 +3292,7 @@ func (m *Manager) buildShellConfigWithAgentEnv(agentEnv []string) (shell.Config,
 func (m *Manager) buildProcessRequest(req StartProcessRequest) (StartProcessRequest, error) {
 	var err error
 	req.Env, err = mergeAgentEnvIntoShellConfigWithError(m.agentEnvSnapshot(), req.Env)
+	req.UnsetEnv = m.removedEnvSnapshot()
 	return req, err
 }
 
@@ -3295,6 +3302,7 @@ func (m *Manager) buildPipedProcessRequest(req PipedStartRequest) (PipedStartReq
 	if err != nil {
 		return req, err
 	}
+	req.StripEnv = append(req.StripEnv, m.removedEnvSnapshot()...)
 	req.Args = append([]string(nil), req.Args...)
 	if err := managedruntime.PrepareNPMProjectPrefix(req.Args); err != nil {
 		return req, errors.New("managed npm project prefix could not be prepared")
@@ -3556,6 +3564,9 @@ func (m *Manager) configureWithAuthPolicy(
 		return err
 	}
 
+	m.removedEnvMu.Lock()
+	m.removedEnv = nextRemovedEnvironment(m.removedEnv, unsetEnv, env)
+	m.removedEnvMu.Unlock()
 	m.commitConfiguredAgentState(configuredAgentState{
 		command:             command,
 		args:                args,
@@ -5715,8 +5726,29 @@ func (m *Manager) StartTerminalShell(cfg shell.Config, req types.ShellTerminalSt
 	if err != nil {
 		return types.ShellTerminalStartResult{}, fmt.Errorf("prepare terminal shell environment: %w", err)
 	}
+	cfg.UnsetEnv = append(cfg.UnsetEnv, m.removedEnvSnapshot()...)
 	cfg.WorkDir = m.terminalWorkingDirectory(req.WorkingDir)
 	return m.shellMgr.Start(cfg, req)
+}
+
+// nextRemovedEnvironment adds keys configure removed and drops keys it set
+// again, so a rebound key is inherited normally.
+func nextRemovedEnvironment(removed, unset []string, overlay map[string]string) []string {
+	next := make([]string, 0, len(removed)+len(unset))
+	for _, key := range append(slices.Clone(removed), unset...) {
+		if _, set := overlay[key]; !set && !slices.Contains(next, key) {
+			next = append(next, key)
+		}
+	}
+	return next
+}
+
+// removedEnvSnapshot returns the binding keys configure removed. Shells and
+// workspace processes drop them from the environment agentctl inherited.
+func (m *Manager) removedEnvSnapshot() []string {
+	m.removedEnvMu.Lock()
+	defer m.removedEnvMu.Unlock()
+	return slices.Clone(m.removedEnv)
 }
 
 // agentEnvSnapshot returns a copy of the instance agent environment under the

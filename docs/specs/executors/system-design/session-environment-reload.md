@@ -72,7 +72,10 @@ indexed `GIT_CONFIG_*` entries are excluded.
 Lifecycle builds both the applied and the current fingerprint from one function,
 `configuredEnvironmentDefinitions`: repository bindings, the executor profile, and the
 agent-profile fill-missing entries for the execution. It captures the applied fingerprint at
-launch and after a successful reload. The fingerprint lives on `AgentExecution` in memory only.
+launch, when a workspace-only execution is promoted to an agent launch, and after a successful
+reload. Each capture fingerprints the same repository bindings and profile reads that released
+the values, so a profile edit between the read and the capture is not recorded as applied. The
+fingerprint lives on `AgentExecution` in memory only.
 An execution reconstructed after a backend restart, or one whose capture failed, has an unknown
 fingerprint until its next reload.
 
@@ -80,6 +83,9 @@ Secret value changes do not alter an identity. `secrets.Service` therefore notif
 after a successful update or delete. The orchestrator passes `runtimeenv.SecretReference(id)` to
 `Manager.MarkEnvironmentReferencesChanged`, which records the referencing keys as changed on each
 live execution whose applied fingerprint uses that secret. The mark lasts until the next reload.
+The manager keeps a change log with an epoch counter while any capture is in flight. A capture
+applies every change recorded after its read began, including changes to references it had not
+recorded yet, so a change that races a launch or reload keeps the session stale.
 Restoring a previous value does not clear it, because Kandev keeps no value revision.
 
 A workspace shared-secret slot keeps the same identity when its target changes. At capture,
@@ -95,20 +101,30 @@ patched slot references. A secret value change reaches slot-bound keys through t
 the current fingerprint and diffs it against the applied one: `added` (current only), `removed`
 (applied only), or `changed` (identity differs, or the key was marked changed). Result:
 
-- `invalid`, with the sanitized conflict message, when current bindings conflict;
+- `invalid`, with the sanitized conflict message and the conflicting key, when current bindings
+  conflict;
 - `unknown` when the applied fingerprint is unknown or current configuration cannot be read;
 - otherwise `stale` or `current`.
 
-A deleted or unauthorized secret is marked `changed` through the observer. Its sanitized error
-appears when reload preflight resolves the value.
+Provider definitions the launch drops, because the executor uses executor auth mode or the LLM
+proxy supplies provider credentials, are dropped from the current fingerprint too, so they never
+mark the session stale. A change to that auth policy itself cannot apply in place: reload
+preflight compares the launch's agent auth mode and LLM proxy presence with the current ones and
+fails with `auth_changed` before anything stops.
+
+A deleted or unauthorized secret is marked `changed` through the observer. A rename does not mark
+anything, because it does not change the released value. The sanitized error appears when reload
+preflight resolves the value.
 
 The orchestrator refreshes projections on:
 
-- `repository.updated`, `executor.profile.updated`, and `agent_profile.updated` bus events, by
+- `repository.updated` and `executor.profile.updated` bus events, by evaluating every live
+  execution;
+- the agent-settings controller's profile change observer, which runs after every successful
+  profile update whichever API made it (settings page, MCP, or external management), by
   evaluating every live execution;
 - the secrets and slot-binding change observers, by evaluating only the sessions they marked;
-- the 30-second idle-reaper tick, which also catches edits that publish no bus event, such as
-  agent-profile settings edits;
+- the 30-second idle-reaper tick, as the retry fallback;
 - launch, resume, and reload completion.
 
 Evaluation does no provider I/O and reveals no value. Live execution counts are bounded by
@@ -120,7 +136,7 @@ contains:
 
 - `status`;
 - `changes`, as key and kind;
-- `error`;
+- `error` and `key`;
 - `reload`: mode (`restore`, `new_conversation`, or `unavailable`), unavailable reason, pending
   origin, and last result.
 
@@ -133,17 +149,25 @@ boundary `session.stop` uses. The WebSocket action is `session.reload_environmen
 
 Lifecycle `EnvironmentReloadModeForSession` reports the mode:
 
-- `restore` when the session has a live non-passthrough task execution, the agent declares
-  `NativeSessionResume` and `SupportsRecovery()`, and the execution has an ACP session ID;
+- `restore` when the session has a live non-passthrough task execution whose ACP agent has
+  initialized its session, the agent declares
+  `NativeSessionResume` and `SupportsRecovery()`, and the running agent negotiated
+  `session/load` or `session/resume` with agentctl;
 - `new_conversation` for the remaining live non-passthrough task executions;
 - `unavailable` otherwise.
 
 `new_conversation` requires `acceptNewConversation` from a `user` origin. Otherwise the request
 fails with `confirmation_required`, or `agent_cannot_restore` for an agent origin.
 
-The orchestrator keeps one in-memory request per session. Repeated requests coalesce their
-origins, and a request made while an attempt runs stays pending for the next settle point. The
-requester's identity is kept with the request and restored on the attempt context.
+The orchestrator keeps one waiting request and at most one running request per session.
+Requests made before an attempt starts merge into the waiting request. A request made while an
+attempt runs waits for the next attempt, so its origin and new-conversation consent never
+transfer to the running attempt. The requester's identity is kept with the request and restored
+on the attempt context. Each attempt carries a token; a finish with a stale token, or one after the
+session was forgotten, changes nothing. When a reload with a new conversation carries a queued
+user message as its continuation, the coordinator holds the continuation until the message is
+queued. No new attempt begins while a continuation is undelivered, and a transient queue failure
+releases it for a retry.
 
 An attempt runs:
 
@@ -153,23 +177,28 @@ An attempt runs:
 
 Admission follows the lifecycle-before-queue lock order. The attempt tries the session lifecycle
 lock, then, under prompt admission, requires `WAITING_FOR_INPUT`, no context reset in progress,
-and no work reported by `sessionHasKnownIdleWork`. That covers active turns, clarifications,
-permissions, background work, and queued messages. A busy session stays pending.
+and no agent work reported by `sessionHasAgentWork`. That covers active turns, clarifications,
+permissions, background work, and queued messages. An open editor language-server lease does not
+block a reload. A busy session stays pending.
 
-An admitted attempt sets the session `STARTING`, runs the reload, and returns it to
-`WAITING_FOR_INPUT`:
+Inside prompt admission the attempt moves the session from `WAITING_FOR_INPUT` to `STARTING`, so
+no prompt is admitted between the idle check and the restart. It then runs the reload and returns
+the session to `WAITING_FOR_INPUT`:
 
 - `restore` holds the lifecycle lock and the context-reset event fence, so boot and session
   events from the restarted agent do not trigger workflow or prompt handling.
-- `new_conversation` releases the lifecycle lock and runs through the context-reset path with the
+- `new_conversation` keeps the lifecycle lock and runs through the context-reset path with the
   reload as its provider operation. That path fences events, quiesces turns, and settles the
   native conversation identity and resume token. A context-reset message is added on success.
 
-The coordinator records the last result per session with its mode, changed keys, and a stable
-failure code: `conflict`, `secret_unavailable`, `agentctl_upgrade_required`, `restore_failed`,
-`confirmation_required`, `unavailable`, or `reload_failed`. Failure messages are fixed strings,
-except a conflict, whose message names keys only. Pending requests and results are not
-persisted.
+The coordinator records the last result per session with an attempt ID, its mode, changed keys,
+and a stable failure code: `conflict`, `secret_unavailable`, `agentctl_upgrade_required`,
+`restore_failed`, `restart_failed`, `auth_changed`, `confirmation_required`, `unavailable`, or
+`reload_failed`.
+`restart_failed` means the agent stopped and did not start again. A conflict or secret failure
+also carries the key name. Failure messages are fixed strings that name keys only. Pending
+requests and results are not persisted, and they are cleared when the session's execution ends,
+including idle suspension.
 
 ## In-place reload
 
@@ -183,28 +212,51 @@ the executor prompt, holds the execution's remote-instance lifecycle lock, and h
    resolved values. Values the launch supplied outside configured bindings are kept. Keys removed
    from the fingerprint and absent from the resolved values are the unset keys. When there are
    unset keys, the agentctl instance must report `agent-unset-env-v1`; otherwise the reload fails
-   with `agentctl_upgrade_required`. Any failure returns before anything stops.
+   with `agentctl_upgrade_required`. The tool-timeout floor that launch applies is applied to the
+   new snapshot too. Any failure returns before anything stops.
 2. **Apply snapshot.** Replace `runtimeEnv` and record the pending unset keys, so the Copilot
-   preflight, the configure overlay, and new local terminals read the new map.
+   preflight, the configure overlay, and new local terminals read the new map. The retained run
+   overlay that a later Restart session merges over the snapshot drops the unset keys and takes
+   the new values of keys it holds; it is restored with the snapshot when the agent never stopped.
 3. **Restart.** Reuse `restartAgentProcess` with options. It validates the replacement command,
    closes the agent streams, stops only the agent process, configures with the new overlay and
    `unset_env`, starts the agent, and sets up MCP. In `restore` mode
    `initializeACPSessionForRestart` calls `InitializeSession` with the saved ACP session ID and
    does not publish `AgentContextReset`. In `new_conversation` mode it calls `session/new` and
    publishes `AgentContextReset`. Model, mode, and configuration options are reapplied in both
-   modes, and the runtime row is upserted when the agent is ready.
-4. **Record.** On success, set the applied fingerprint and slot references.
+   modes, and the runtime row is upserted when the agent is ready. agentctl's agent stop waits
+   for the exit and treats an already stopped agent as success, so a stop error ends the restart
+   before a replacement starts.
+4. **Record.** On success, set the applied fingerprint and slot references, and record the unset
+   keys for local host shells.
 
 If the restart fails before the agent stops, the previous snapshot is restored. A restore failure
 after the stop keeps the saved ACP session ID on the execution, never retries with
 `session/new`, and returns `restore_failed`. The Restart session action can then restore the
 conversation.
 
+The restart stops only the agent subprocess through agentctl's agent stop endpoint. Terminal
+shells, VS Code, workspace processes, and workspace trackers keep running.
+
 agentctl accepts `unset_env` on the configure request and advertises `agent-unset-env-v1`. The
 process manager removes those keys from the instance's accumulated environment before it merges
-the overlay. Later terminal shells and agent processes then omit them. A removed key is absent
-even when the host process environment has the same name. That host value returns only on a
-fresh launch.
+the overlay and remembers them until a later overlay binds them again. New terminal shells, the
+agent shell, and workspace and piped processes filter remembered keys from the inherited host
+environment. A removed key is therefore absent even when the host process environment has the
+same name. That host value returns only on a fresh launch. Commands agentctl runs for Kandev go
+through the piped-process path and are filtered too. Local user terminals that the backend starts
+directly from the host environment receive the recorded unset keys as `StripEnv`, unless the
+current snapshot binds them again. Passthrough sessions are not reloadable, and the managed-runtime
+installer receives only the environment Kandev passes it.
+
+When launch applies the user's preferred shell (local executors), it sets `SHELL` and
+`AGENTCTL_SHELL_COMMAND` as managed runtime values and drops profile shell bindings. Lifecycle
+records that launch shell on the execution. Reload reuses the recorded shell, drops profile shell
+bindings before resolving them, and leaves them out of the fingerprint, so a profile `SHELL` edit
+never marks such a session stale and an unavailable secret behind one never fails the reload.
+
+A value change observed while a reload reads the environment keeps the session stale: the
+applied record only clears change marks older than the read.
 
 ## Executor coverage
 
@@ -231,7 +283,8 @@ Open terminal shells, local or remote, keep their process environment.
 Register `reload_environment_kandev` in `internal/mcp/server/core_registration.go` on the Kanban
 task surface. Add it to `PackageCore` in `internal/mcp/profile/builtin_catalog.go`. It has no
 parameters. Its handler sends `mcp.reload_environment` over the agentctl backend channel. The
-backend handler resolves the calling session and evaluates staleness and mode synchronously:
+backend handler only acts on the session of the authenticated MCP caller, and evaluates staleness
+and mode synchronously:
 
 - `current`: return the no-change text and schedule nothing;
 - mode not `restore`: return the reason;
@@ -241,8 +294,10 @@ Add `turnCompleteBlockedByEnvironmentReload` beside `turnCompleteBlockedByUserIn
 turn-complete entrypoint. While an agent-origin request is pending, it defers transitions and
 keeps any pending step signal for the next turn completion. The coordinator runs immediately
 after the barrier. After success or failure, it delivers one Kandev-authored prompt with the
-changed keys or the sanitized error through the existing queued-message path. Delivery resumes
-the agent, and that turn's completion follows normal workflow rules. A user-origin request adds
+changed keys or the sanitized error through the existing queued-message path. The barrier holds
+from the request until that prompt is queued. Delivery uses a client queue ID, so a retried
+delivery never queues a second prompt, and a session that stopped meanwhile drops it. Delivery
+resumes the agent, and that turn's completion follows normal workflow rules. A user-origin request adds
 no barrier and no prompt. Every coordinator exit path releases the barrier.
 
 ## Web presentation
@@ -257,9 +312,16 @@ or that has a pending or finished reload:
 - It lists changed keys with kind badges.
 - It shows the primary action or the pending state.
 - It states that open terminals keep their environment.
+- Its frame uses the warning tone for stale, invalid, and failed states, a neutral tone while a
+  reload is pending or running, and the success tone after a successful reload.
+- When the session cannot reload in place (mode `unavailable`, such as a passthrough session),
+  a stale notice asks for a session restart instead of offering the reload action, even after an
+  earlier failed reload. Passthrough sessions show the notice above the terminal toolbar.
 - In `new_conversation` mode, the action is labeled Reload with new conversation and opens a
   confirmation dialog first.
-- A dismissed result stays dismissed until the projection changes.
+- A dismissed result stays dismissed until the projection or the reload attempt changes.
+- A status read started before a newer read or push never overwrites it, and a deleted session's
+  projection is not recreated.
 
 Session menus in `session-tab-menu.tsx` and `mobile-sessions-section.tsx` get the same action. An
 unavailable action is disabled with its reason.
@@ -281,6 +343,10 @@ Fingerprints, events, projections, tool results, and logs carry only:
 
 They never carry values, secret IDs, or definition identities. Identities stay in backend
 memory. Literal identities are SHA-256 hashes, and fingerprints are not persisted.
+
+Reload failures log the sanitized failure code, never the underlying error text. The session
+projection publishes `running` while an attempt runs, and a failed publication is retried on the
+next refresh.
 
 Log reload start and result with session and execution identity, mode, and a bounded failure
 stage:

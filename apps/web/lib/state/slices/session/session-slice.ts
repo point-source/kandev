@@ -1019,7 +1019,10 @@ function buildRemoveTaskSessionAction(set: ImmerSet) {
       purgeSessionRuntimeState(draft as unknown as SessionRuntimeSliceState, sessionId);
       const environments = (draft as unknown as Partial<SessionEnvironmentSliceState>)
         .sessionEnvironment;
-      if (environments) delete environments.bySessionId[sessionId];
+      if (environments) {
+        delete environments.bySessionId[sessionId];
+        environments.removedSessionIds[sessionId] = true;
+      }
     });
 }
 

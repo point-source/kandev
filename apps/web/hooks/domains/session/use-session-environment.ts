@@ -14,19 +14,24 @@ type Requester = {
   request: <T>(action: string, payload: Record<string, unknown>) => Promise<T>;
 };
 
+let lastReadSequence = 0;
+
 /**
  * Starts a status read for a session. The returned function stores the
- * response's environment unless a WebSocket update landed in the meantime.
+ * response's environment unless a WebSocket update or a newer read landed in
+ * the meantime.
  */
 export function beginSessionEnvironmentRead(
   store: StoreApi<AppState>,
   sessionId: string,
 ): SessionEnvironmentApplier {
-  const revision = () => store.getState().sessionEnvironment.bySessionId[sessionId]?.revision ?? 0;
-  const before = revision();
+  lastReadSequence += 1;
+  const read = {
+    sequence: lastReadSequence,
+    revision: store.getState().sessionEnvironment.bySessionId[sessionId]?.revision ?? 0,
+  };
   return (environment) => {
-    if (revision() !== before) return;
-    store.getState().setSessionEnvironment(sessionId, environment ?? null);
+    store.getState().applySessionEnvironmentRead(sessionId, environment ?? null, read);
   };
 }
 

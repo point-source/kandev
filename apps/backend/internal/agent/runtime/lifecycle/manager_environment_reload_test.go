@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kandev/kandev/internal/agent/remoteauth"
 	runtimeenv "github.com/kandev/kandev/internal/agent/runtime/environment"
 	"github.com/kandev/kandev/internal/events"
+	"github.com/kandev/kandev/internal/executors/authmode"
 	"github.com/kandev/kandev/internal/task/models"
 	v1 "github.com/kandev/kandev/pkg/api/v1"
 )
@@ -45,6 +47,7 @@ func newEnvironmentReloadFixture(t *testing.T) *environmentReloadFixture {
 		agentctl: client, promptDoneCh: make(chan PromptCompletionSignal, 1),
 	}
 	execution.setRuntimeEnvironment(map[string]string{"REGION": "eu", "OLD_FLAG": "1", "KANDEV_TASK_ID": "task-1"})
+	execution.setSessionInitialized(true)
 	if err := mgr.executionStore.Add(execution); err != nil {
 		t.Fatalf("add execution: %v", err)
 	}
@@ -87,6 +90,12 @@ func TestReloadAgentEnvironmentRestoresConversationWithCurrentEnvironment(t *tes
 	}
 	if f.execution.ACPSessionID != "acp-conversation" || f.execution.Status != v1.AgentStatusReady {
 		t.Fatalf("execution = %q %q, want same conversation and ready", f.execution.ACPSessionID, f.execution.Status)
+	}
+	if !f.execution.isSessionInitialized() {
+		t.Fatal("restored session is not initialized, so the next prompt waits for readiness and restarts the agent")
+	}
+	if paths := f.mock.getStopPaths(); !slices.Equal(paths, []string{"/api/v1/agent/stop"}) {
+		t.Fatalf("stop requests = %v, want only the agent process stop that keeps terminals and workspace processes", paths)
 	}
 	if env := f.execution.RuntimeEnvironment(); env["REGION"] != "us" {
 		t.Fatalf("runtime snapshot = %v, want REGION=us", env)
@@ -132,5 +141,105 @@ func TestReloadAgentEnvironmentNewConversationResetsContext(t *testing.T) {
 	}
 	if f.mock.configuredEnv["REGION"] != "us" {
 		t.Fatalf("configured env = %v", f.mock.configuredEnv)
+	}
+	if paths := f.mock.getStopPaths(); !slices.Equal(paths, []string{"/api/v1/agent/stop"}) {
+		t.Fatalf("stop requests = %v, want only the agent process stop", paths)
+	}
+}
+
+func TestReloadAgentEnvironmentBindsStreamsToTheRestartedProcess(t *testing.T) {
+	f := newEnvironmentReloadFixture(t)
+	f.execution.beginStartupAttempt()
+	launch := f.execution.beginDeliveryStartupAttempt(context.Background())
+	launch.finishNegotiation(nil)
+	launch.finishNative(nil)
+	f.profile.EnvVars = []models.ProfileEnvVar{{Key: "REGION", Value: "us"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	if _, err := f.mgr.ReloadAgentEnvironment(ctx, "session-1", EnvironmentReloadRestore); err != nil {
+		t.Fatalf("ReloadAgentEnvironment: %v", err)
+	}
+
+	streamGeneration, attempt := f.execution.deliveryStreamStartupSnapshot()
+	if current := f.execution.startupAttemptSnapshot(); streamGeneration != current {
+		t.Fatalf("stream generation = %d, current = %d: events from the restarted agent would be dropped as stale",
+			streamGeneration, current)
+	}
+	if attempt == nil || !attempt.nativeSucceeded() {
+		t.Fatal("restart did not settle its delivery startup attempt")
+	}
+}
+
+func TestEnvironmentReloadModeRequiresNegotiatedConversationRestore(t *testing.T) {
+	f := newEnvironmentReloadFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	if mode := f.mgr.EnvironmentReloadModeForSession(ctx, "session-1"); mode != EnvironmentReloadNewConversation {
+		t.Fatalf("mode before the agent negotiated load = %q, want new_conversation", mode)
+	}
+	// The reload restarts the agent, which negotiates session/load.
+	if _, err := f.mgr.ReloadAgentEnvironment(ctx, "session-1", EnvironmentReloadRestore); err != nil {
+		t.Fatalf("ReloadAgentEnvironment: %v", err)
+	}
+	if mode := f.mgr.EnvironmentReloadModeForSession(ctx, "session-1"); mode != EnvironmentReloadRestore {
+		t.Fatalf("mode after the agent negotiated load = %q, want restore", mode)
+	}
+	f.execution.ACPSessionID = ""
+	if mode := f.mgr.EnvironmentReloadModeForSession(ctx, "session-1"); mode != EnvironmentReloadRestore {
+		t.Fatalf("mode while a restart clears the conversation ID = %q, want restore", mode)
+	}
+}
+
+// In executor auth mode the destination owns provider authentication, so a
+// provider key from a profile never reaches the agent and must not mark the
+// session stale.
+func TestEnvironmentStatusIgnoresProviderKeysDroppedByExecutorAuthMode(t *testing.T) {
+	f := newEnvironmentReloadFixture(t)
+	agentConfig, err := f.mgr.getAgentConfigForExecution(f.execution)
+	if err != nil {
+		t.Fatalf("agent config: %v", err)
+	}
+	providerKeys := remoteauth.ProviderEnvKeys(agentConfig)
+	if len(providerKeys) == 0 {
+		t.Skip("fixture agent has no provider keys")
+	}
+	f.execution.AgentAuthMode = authmode.Executor
+	f.mgr.captureAppliedEnvironment(context.Background(), f.execution)
+
+	f.profile.EnvVars = append(f.profile.EnvVars, models.ProfileEnvVar{Key: providerKeys[0], Value: "rotated"})
+
+	status, _ := f.mgr.EnvironmentStatus(context.Background(), "session-1")
+	if status.Status != EnvironmentStatusCurrent {
+		t.Fatalf("status = %#v, want current: %s is dropped in executor auth mode", status, providerKeys[0])
+	}
+}
+
+func TestReloadAgentEnvironmentKeepsTheLaunchPreferredShell(t *testing.T) {
+	f := newEnvironmentReloadFixture(t)
+	f.execution.setPreferredShellEnvironment(launchPreferredShellEnvironment(map[string]string{
+		"AGENTCTL_SHELL_COMMAND": "/usr/bin/fish", "SHELL": "/usr/bin/fish",
+	}))
+	f.mgr.captureAppliedEnvironment(context.Background(), f.execution)
+	f.profile.EnvVars = append(f.profile.EnvVars,
+		models.ProfileEnvVar{Key: "SHELL", Value: "/bin/zsh"},
+		models.ProfileEnvVar{Key: "AGENTCTL_SHELL_COMMAND", SecretID: "unavailable-secret"})
+
+	status, _ := f.mgr.EnvironmentStatus(context.Background(), "session-1")
+	if status.Status != EnvironmentStatusCurrent {
+		t.Fatalf("status = %#v, want current: the preferred shell overrides profile shell bindings", status)
+	}
+	f.profile.EnvVars = append(f.profile.EnvVars, models.ProfileEnvVar{Key: "REGION_2", Value: "us"})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := f.mgr.ReloadAgentEnvironment(ctx, "session-1", EnvironmentReloadRestore); err != nil {
+		t.Fatalf("ReloadAgentEnvironment: %v (an overridden profile shell secret must not be revealed)", err)
+	}
+	if got := f.mock.configuredEnv["SHELL"]; got != "/usr/bin/fish" {
+		t.Fatalf("configured SHELL = %q, want the launch's preferred shell", got)
+	}
+	if got := f.mock.configuredEnv["AGENTCTL_SHELL_COMMAND"]; got != "/usr/bin/fish" {
+		t.Fatalf("configured AGENTCTL_SHELL_COMMAND = %q, want the launch's preferred shell", got)
 	}
 }

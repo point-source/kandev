@@ -4,7 +4,13 @@ import { useState } from "react";
 import { IconAlertTriangle, IconCheck, IconLoader2, IconX } from "@tabler/icons-react";
 import { useTranslation } from "react-i18next";
 import { controlSizingClassName } from "@kandev/ui/control-sizing";
-import { ComposerWarning, ComposerWarningRow } from "@/components/task/chat/composer-warning";
+import {
+  ComposerWarning,
+  ComposerWarningRow,
+  type ComposerNoticeTone,
+} from "@/components/task/chat/composer-warning";
+import { isSessionStoppable } from "@/hooks/domains/session/session-action-state";
+import type { TaskSessionState } from "@/lib/types/http";
 import type { SessionEnvironmentChange } from "@/lib/types/session-environment";
 import { EnvironmentReloadConfirmDialog } from "./environment-reload-confirm-dialog";
 import {
@@ -12,9 +18,6 @@ import {
   type EnvironmentReloadAction,
 } from "./use-environment-reload-action";
 import { environmentNoticeView, type EnvironmentNoticeView } from "./environment-notice-view";
-
-// i18n-exempt: session state discriminants.
-const LIVE_SESSION_STATES = new Set(["STARTING", "RUNNING", "WAITING_FOR_INPUT"]);
 
 const CHANGE_KIND_KEYS: Record<SessionEnvironmentChange["kind"], string> = {
   added: "task:envReloadKindAdded",
@@ -39,6 +42,12 @@ function ChangeList({ changes }: { changes: SessionEnvironmentChange[] }) {
     </ul>
   );
 }
+
+const NOTICE_TONE: Record<EnvironmentNoticeView["tone"], ComposerNoticeTone> = {
+  warn: "warning",
+  busy: "neutral",
+  done: "success",
+};
 
 function NoticeIcon(view: EnvironmentNoticeView) {
   if (view.tone === "busy") return IconLoader2;
@@ -96,10 +105,10 @@ export function EnvironmentReloadNotice({
 }: {
   taskId: string | null | undefined;
   sessionId: string | null | undefined;
-  sessionState: string | null | undefined;
+  sessionState: TaskSessionState | null | undefined;
 }) {
   const { t } = useTranslation();
-  const live = LIVE_SESSION_STATES.has(sessionState ?? "");
+  const live = !!sessionState && isSessionStoppable(sessionState);
   const action = useEnvironmentReloadAction(live ? (taskId ?? null) : null, sessionId ?? null);
   const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const view = live ? environmentNoticeView(action.environment, t) : null;
@@ -114,16 +123,17 @@ export function EnvironmentReloadNotice({
     );
   }
   const Icon = NoticeIcon(view);
+  const tone = NOTICE_TONE[view.tone];
   return (
-    <ComposerWarning data-testid="environment-reload-notice" data-state={view.state}>
-      <ComposerWarningRow icon={Icon}>
+    <ComposerWarning data-testid="environment-reload-notice" data-state={view.state} tone={tone}>
+      <ComposerWarningRow icon={Icon} tone={tone}>
         <span className="min-w-0 flex-1 text-xs" role="status">
           {view.message}
         </span>
         <NoticeActions view={view} action={action} onDismiss={() => setDismissedKey(view.key)} />
       </ComposerWarningRow>
       <ChangeList changes={view.changes} />
-      {view.showAction && (
+      {view.showTerminalCaveat && (
         <p className="pl-6 text-xs text-muted-foreground">{t("task:envReloadTerminalCaveat")}</p>
       )}
       <EnvironmentReloadConfirmDialog

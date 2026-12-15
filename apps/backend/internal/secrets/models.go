@@ -130,6 +130,12 @@ type UpdateSecretRequest struct {
 	UsePolicy           *SharedSecretUsePolicy `json:"use_policy,omitempty"`
 }
 
+// affectsReleasedValue reports whether the update can change the value a task
+// environment receives or whether it may receive it. A rename cannot.
+func (r *UpdateSecretRequest) affectsReleasedValue() bool {
+	return r != nil && (r.Value != nil || r.AccessPolicy != nil || r.AllowedWorkspaceIDs != nil || r.UsePolicy != nil)
+}
+
 // SharedSecretUse records one release of a workspace- or org-owned value into a
 // task environment. It never contains the value.
 type SharedSecretUse struct {

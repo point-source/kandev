@@ -307,6 +307,7 @@ type Manager struct {
 	// secretRuntimeResolver resolves workspace secret values with role and use
 	// policy enforcement. Nil preserves the store-level reveal behavior.
 	secretRuntimeResolver        secrets.RuntimeResolver
+	envChanges                   environmentChangeLog
 	workspaceProfileSlotResolver func(context.Context, string, string) (string, error)
 
 	// runningWriter persists the executors_running row in lockstep with executionStore.

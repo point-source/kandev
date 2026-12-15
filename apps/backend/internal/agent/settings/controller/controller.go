@@ -143,6 +143,8 @@ type Controller struct {
 
 	antigravityRuntimeRefreshMu      sync.Mutex
 	antigravityRuntimeRefreshVariant string
+
+	profileChangeObserver func(context.Context, string)
 }
 
 // SetCopilotPluginRunner installs the bounded native inventory runner used by
@@ -157,6 +159,19 @@ func (c *Controller) SetCopilotPluginRunner(runner copilotplugins.Runner) {
 // all dynamic writes fail before they create or alter rows.
 func (c *Controller) SetDynamicAgentRoutingEnabled(enabled bool) {
 	c.dynamicAgentRoutingEnabled = enabled
+}
+
+// SetProfileChangeObserver registers a callback invoked with a profile ID
+// after a profile update that can change its environment is stored, whichever
+// API made it. Enabling or disabling a profile does not notify.
+func (c *Controller) SetProfileChangeObserver(observer func(context.Context, string)) {
+	c.profileChangeObserver = observer
+}
+
+func (c *Controller) notifyProfileChanged(ctx context.Context, profileID string) {
+	if c.profileChangeObserver != nil {
+		c.profileChangeObserver(ctx, profileID)
+	}
 }
 
 // SetSecretStore wires the metadata-only validator used by shared agent

@@ -38,6 +38,7 @@ function getMockState() {
     sessionAgentctl: workspaceState.sessionAgentctl,
     sessionEnvironment: workspaceState.sessionEnvironment,
     setSessionEnvironment: workspaceState.setSessionEnvironment,
+    applySessionEnvironmentRead: workspaceState.applySessionEnvironmentRead,
     ...(mockWorkspaceRestorationEnabled
       ? {
           environmentIdBySessionId: { [SESSION_ID]: "environment-1" },

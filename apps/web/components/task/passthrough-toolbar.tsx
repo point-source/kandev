@@ -18,6 +18,7 @@ import { TaskDependencyChip } from "@/components/task/task-dependency-chip";
 import { TaskGraphButton } from "@/components/task-graph/task-graph-button";
 import { RegisteredChangeRequestStatus } from "@/components/integrations/registered-change-request-status";
 import { PRMergedBanner } from "./chat/pr-archive-banners";
+import { PassthroughEnvironmentNotice } from "./environment-reload/passthrough-environment-notice";
 import { type ChatInputContainerHandle } from "./chat/chat-input-container";
 import { useChatPanelState } from "./chat/use-chat-panel-state";
 import { useAppStore } from "@/components/state-provider";
@@ -217,6 +218,7 @@ function ActivePassthroughToolbar({
         />
       )}
 
+      <PassthroughEnvironmentNotice taskId={taskId} sessionId={sessionId} />
       <PassthroughStatusRow
         taskId={taskId}
         sessionId={sessionId}

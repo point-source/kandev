@@ -42,14 +42,36 @@ func (t *sessionEnvironmentTracker) changed(sessionID, encoded string) bool {
 	return true
 }
 
-func (t *sessionEnvironmentTracker) forgetExcept(live map[string]struct{}) {
+// unpublish forgets encoded for sessionID after its delivery failed, so the
+// next refresh retries it.
+func (t *sessionEnvironmentTracker) unpublish(sessionID, encoded string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.published[sessionID] == encoded {
+		delete(t.published, sessionID)
+	}
+}
+
+// forget drops sessionID and reports whether a projection was published.
+func (t *sessionEnvironmentTracker) forget(sessionID string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	_, published := t.published[sessionID]
+	delete(t.published, sessionID)
+	return published
+}
+
+// publishedExcept lists published sessions that are not in live.
+func (t *sessionEnvironmentTracker) publishedExcept(live map[string]struct{}) []string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var gone []string
 	for sessionID := range t.published {
 		if _, ok := live[sessionID]; !ok {
-			delete(t.published, sessionID)
+			gone = append(gone, sessionID)
 		}
 	}
+	return gone
 }
 
 func (s *Service) environmentReader() (SessionEnvironmentReader, bool) {
@@ -69,7 +91,7 @@ func (s *Service) sessionEnvironmentProjection(ctx context.Context, sessionID st
 		return nil
 	}
 	projection := &dto.SessionEnvironment{
-		Status: status.Status, Error: status.Error,
+		Status: status.Status, Error: status.Error, Key: status.Key,
 		Reload: s.environmentReloadProjection(ctx, sessionID),
 	}
 	for _, change := range status.Changes {
@@ -87,18 +109,49 @@ func (s *Service) refreshSessionEnvironments(ctx context.Context, sessionIDs []s
 	}
 	if len(sessionIDs) == 0 {
 		sessionIDs = reader.LiveEnvironmentSessions()
-		live := make(map[string]struct{}, len(sessionIDs))
-		for _, sessionID := range sessionIDs {
-			live[sessionID] = struct{}{}
-		}
-		s.envTracker.forgetExcept(live)
+		s.pruneEndedSessionEnvironments(ctx, sessionIDs)
 	}
 	for _, sessionID := range sessionIDs {
 		projection := s.sessionEnvironmentProjection(ctx, sessionID)
 		if projection == nil {
+			s.clearSessionEnvironment(ctx, sessionID)
 			continue
 		}
 		s.publishSessionEnvironment(ctx, sessionID, projection)
+	}
+}
+
+// pruneEndedSessionEnvironments clears every published session that has no
+// live execution any more. Pass the live sessions when already listed.
+func (s *Service) pruneEndedSessionEnvironments(ctx context.Context, liveSessions []string) {
+	if liveSessions == nil {
+		reader, ok := s.environmentReader()
+		if !ok {
+			return
+		}
+		liveSessions = reader.LiveEnvironmentSessions()
+	}
+	live := make(map[string]struct{}, len(liveSessions))
+	for _, sessionID := range liveSessions {
+		live[sessionID] = struct{}{}
+	}
+	for _, sessionID := range s.envTracker.publishedExcept(live) {
+		s.clearSessionEnvironment(ctx, sessionID)
+	}
+}
+
+// clearSessionEnvironment tells clients that sessionID has no live execution
+// and drops its reload records, so a later execution starts clean.
+func (s *Service) clearSessionEnvironment(ctx context.Context, sessionID string) {
+	s.envReloads.forget(sessionID)
+	if !s.envTracker.forget(sessionID) || s.eventBus == nil {
+		return
+	}
+	payload := map[string]any{"session_id": sessionID, "environment": nil}
+	event := bus.NewEvent(events.SessionEnvironmentStatus, "orchestrator", payload)
+	if err := s.eventBus.Publish(ctx, events.BuildSessionEnvironmentStatusSubject(sessionID), event); err != nil {
+		s.logger.Warn("failed to publish cleared session environment",
+			zap.String("session_id", sessionID), zap.Error(err))
 	}
 }
 
@@ -112,6 +165,7 @@ func (s *Service) publishSessionEnvironment(ctx context.Context, sessionID strin
 	if err := s.eventBus.Publish(ctx, events.BuildSessionEnvironmentStatusSubject(sessionID), event); err != nil {
 		s.logger.Warn("failed to publish session environment status",
 			zap.String("session_id", sessionID), zap.Error(err))
+		s.envTracker.unpublish(sessionID, string(encoded))
 	}
 }
 
@@ -122,6 +176,12 @@ func (s *Service) HandleSecretChanged(ctx context.Context, secretID string) {
 		return
 	}
 	s.markEnvironmentReferences(ctx, []string{runtimeenv.SecretReference(secretID)})
+}
+
+// HandleAgentProfileChanged rechecks every live session's environment, since
+// any of them may use the changed profile's environment bindings.
+func (s *Service) HandleAgentProfileChanged(ctx context.Context, _ string) {
+	s.refreshSessionEnvironments(ctx, nil)
 }
 
 // HandleWorkspaceSlotsChanged marks live sessions whose applied environment
@@ -152,7 +212,7 @@ func (s *Service) subscribeSessionEnvironmentEvents() {
 		s.refreshSessionEnvironments(ctx, nil)
 		return nil
 	}
-	for _, subject := range []string{events.RepositoryUpdated, events.ExecutorProfileUpdated, events.AgentProfileUpdated} {
+	for _, subject := range []string{events.RepositoryUpdated, events.ExecutorProfileUpdated} {
 		if _, err := s.eventBus.Subscribe(subject, refresh); err != nil {
 			s.logger.Error("failed to subscribe to environment configuration events",
 				zap.String("subject", subject), zap.Error(err))

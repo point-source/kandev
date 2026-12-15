@@ -824,6 +824,7 @@ func (c *Controller) UpdateProfile(ctx context.Context, req UpdateProfileRequest
 			return nil, atomicErr
 		}
 		if handled {
+			c.notifyProfileChanged(ctx, profile.ID)
 			return result, nil
 		}
 	}
@@ -843,6 +844,7 @@ func (c *Controller) UpdateProfile(ctx context.Context, req UpdateProfileRequest
 	} else if err := c.repo.UpdateAgentProfileWithEnabledIntent(ctx, profile, req.Enabled); err != nil {
 		return nil, err
 	}
+	c.notifyProfileChanged(ctx, profile.ID)
 	result := toProfileDTO(profile)
 	c.decorateProviderSupportByAgentID(ctx, &result)
 	if dynamicRepo != nil && dynamic != nil {

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/kandev/kandev/internal/agent/runtime/lifecycle"
-	"github.com/kandev/kandev/internal/auth/authn"
 	"github.com/kandev/kandev/internal/orchestrator/executor"
 	"github.com/kandev/kandev/internal/task/models"
 	sqliterepo "github.com/kandev/kandev/internal/task/repository/sqlite"
@@ -54,7 +53,7 @@ func TestAgentEnvironmentReloadRepliesWithoutSchedulingWhenNothingToDo(t *testin
 	if err != nil || reply.Status != AgentEnvironmentReloadRefused || !strings.Contains(reply.Message, "cannot restore") {
 		t.Fatalf("cannot-restore reply = %#v (%v)", reply, err)
 	}
-	if svc.envReloads.hasPending("session1") {
+	if svc.envReloads.hasSettleWork("session1") {
 		t.Fatal("a refused or no-op request must not schedule a reload")
 	}
 
@@ -145,7 +144,7 @@ func TestTurnCompleteBlockedByAgentEnvironmentReload(t *testing.T) {
 
 	legacy := createTestService(repo, environmentReloadTurnCompleteSteps(), newMockTaskRepo())
 	t.Cleanup(legacy.envReloads.stop)
-	legacy.envReloads.enqueue("s1", EnvironmentReloadOriginAgent, false, authn.Identity{}, false)
+	legacy.envReloads.enqueue("s1", environmentReloadRequest{agentOrigin: true})
 	task, _ := repo.GetTask(ctx, "t1")
 	session, _ := repo.GetTaskSession(ctx, "s1")
 	if legacy.processOnTurnComplete(ctx, task, session) {
@@ -154,7 +153,7 @@ func TestTurnCompleteBlockedByAgentEnvironmentReload(t *testing.T) {
 
 	engine := createEngineService(t, repo, environmentReloadTurnCompleteSteps(), &mockAgentManager{})
 	t.Cleanup(engine.envReloads.stop)
-	engine.envReloads.enqueue("s1", EnvironmentReloadOriginAgent, false, authn.Identity{}, false)
+	engine.envReloads.enqueue("s1", environmentReloadRequest{agentOrigin: true})
 	session, _ = repo.GetTaskSession(ctx, "s1")
 	if engine.processOnTurnCompleteViaEngine(ctx, "t1", session) {
 		t.Fatal("engine on_turn_complete must wait for the agent-requested reload")
@@ -170,7 +169,7 @@ func TestTurnCompleteBlockedByAgentEnvironmentReload(t *testing.T) {
 
 	user := createTestService(repo, environmentReloadTurnCompleteSteps(), newMockTaskRepo())
 	t.Cleanup(user.envReloads.stop)
-	user.envReloads.enqueue("s1", EnvironmentReloadOriginUser, false, authn.Identity{}, false)
+	user.envReloads.enqueue("s1", environmentReloadRequest{})
 	if user.turnCompleteBlockedByEnvironmentReload(ctx, "t1", "s1", session) {
 		t.Fatal("a user-requested reload adds no workflow barrier")
 	}

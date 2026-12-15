@@ -1885,6 +1885,11 @@ type LaunchRequest struct {
 	EnvironmentDefinitions        []runtimeenv.Definition
 	EnvironmentResolutionRequired bool
 	resolvedWorkspaceSlots        bool
+	// appliedRepositoryDefinitions are the repository bindings this launch
+	// resolved, kept after EnvironmentDefinitions is cleared so the applied
+	// environment records the same read the agent received.
+	appliedRepositoryDefinitions      []runtimeenv.Definition
+	appliedRepositoryDefinitionsKnown bool
 	// ManagedRuntimeInstallerEnvDigest fingerprints the authorized installer
 	// environment for reusable managed npm repairs. It is runtime-only and is
 	// never persisted with the execution.
@@ -2168,6 +2173,10 @@ type MCPResolutionProvider interface {
 
 // WorkspaceInfo contains information about a task's workspace for on-demand execution creation
 type WorkspaceInfo struct {
+	// preferredShellEnv seeds a recovered environment with the preferred shell
+	// the execution's launch applied; profile shell variables are then dropped
+	// before resolution, as at launch.
+	preferredShellEnv         map[string]string
 	DeliveryIncarnationID     string
 	DeliveryHarnessGeneration uint64
 	DeliveryStreamID          string
