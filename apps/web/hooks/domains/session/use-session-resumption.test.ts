@@ -36,6 +36,8 @@ function getMockState() {
     userSettings: { preventAutoStartAgentOnOpen: mockPreventAutoStart },
     tasks: { resumeSkippedSessionIds: {} },
     sessionAgentctl: workspaceState.sessionAgentctl,
+    sessionEnvironment: workspaceState.sessionEnvironment,
+    setSessionEnvironment: workspaceState.setSessionEnvironment,
     ...(mockWorkspaceRestorationEnabled
       ? {
           environmentIdBySessionId: { [SESSION_ID]: "environment-1" },

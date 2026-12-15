@@ -2,6 +2,7 @@
 
 import { t } from "@/lib/i18n";
 import { PlanCommentMigrationNotice } from "@/components/task/plan-comment-migration-notice";
+import { EnvironmentReloadNotice } from "@/components/task/environment-reload/environment-reload-notice";
 import { ComposerAgentStartHint } from "./composer-agent-start-hint";
 import { DynamicRouteRecovery } from "./dynamic-route-recovery";
 import { SessionDeliveryStorageNotice } from "./session-delivery-storage-notice";
@@ -35,6 +36,11 @@ export function ComposerStatusNotices({
         health={panelState.session?.runtime_storage_health}
       />
       <DynamicRouteRecovery session={panelState.session} />
+      <EnvironmentReloadNotice
+        taskId={panelState.taskId ?? panelState.session?.task_id}
+        sessionId={panelState.session?.id}
+        sessionState={panelState.session?.state}
+      />
       <ComposerAgentStartHint
         show={showAgentStartHint && !isRestarting}
         needsRecovery={panelState.needsRecovery}

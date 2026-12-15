@@ -26,7 +26,11 @@ vi.mock("@/components/state-provider", () => ({
       tasks: { resumeSkippedSessionIds: {} },
     }),
   useAppStoreApi: () => ({
-    getState: () => ({ taskSessions: { items: mockSessionItems } }),
+    getState: () => ({
+      taskSessions: { items: mockSessionItems },
+      sessionEnvironment: { bySessionId: {} },
+      setSessionEnvironment: () => {},
+    }),
   }),
 }));
 

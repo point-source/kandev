@@ -331,6 +331,7 @@ type Handlers struct {
 	taskStopper            TaskStopper
 	externalSessionControl ExternalSessionControl
 	titleBranchRenamer     TaskTitleBranchRenamer
+	environmentReloader    EnvironmentReloadRequester
 	stopTaskGetter         func(context.Context, string) (*models.Task, error)
 	messageQueue           MessageQueuer
 	promptResolver         PromptReferenceResolver
@@ -644,6 +645,7 @@ func (h *Handlers) registerTaskMutationHandlers(d *guardedMCPDispatcher) {
 	d.RegisterFunc(ws.ActionMCPCreateTask, h.handleCreateTask)
 	d.RegisterFunc(ws.ActionMCPUpdateTask, h.handleUpdateTask)
 	d.RegisterFunc(ws.ActionMCPSetTaskTitle, h.handleSetTaskTitle)
+	d.RegisterFunc(ws.ActionMCPReloadEnvironment, h.handleReloadEnvironment)
 	d.RegisterFunc(ws.ActionMCPGetTaskPRAutomation, h.handleGetTaskPRAutomation)
 	d.RegisterFunc(ws.ActionMCPUpdateTaskPRAutomation, h.handleUpdateTaskPRAutomation)
 	d.RegisterFunc(ws.ActionMCPGetTaskMRAutomation, h.handleGetTaskMRAutomation)

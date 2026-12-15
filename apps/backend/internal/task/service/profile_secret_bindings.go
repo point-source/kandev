@@ -43,6 +43,12 @@ type ProfileSecretSlotView struct {
 	CanManage   bool   `json:"can_manage"`
 }
 
+// SetProfileSecretBindingObserver installs a callback that runs after a slot
+// binding patch commits, with the workspace and the patched slot IDs.
+func (s *Service) SetProfileSecretBindingObserver(observer func(ctx context.Context, workspaceID string, slotIDs []string)) {
+	s.profileSlotObserver = observer
+}
+
 // SetWorkspaceProfileSecretAuthority supplies existing eligibility policy only.
 func (s *Service) SetWorkspaceProfileSecretAuthority(authority workspaceSlotSecretAuthority) {
 	s.profileSlotSecrets = authority
@@ -236,6 +242,7 @@ func (s *Service) PatchWorkspaceProfileSecretBindings(ctx context.Context, works
 	if err != nil {
 		return nil, err
 	}
+	s.notifyProfileSlotsChanged(ctx, workspaceID, written)
 	return profileSecretBindingAcknowledgements(written, declarations), nil
 }
 
@@ -348,4 +355,15 @@ func (s *Service) authorizeProfileBindingPatch(callCtx context.Context, workspac
 
 	}
 	return declared, nil
+}
+
+func (s *Service) notifyProfileSlotsChanged(ctx context.Context, workspaceID string, rows []models.ProfileSecretBinding) {
+	if s.profileSlotObserver == nil || len(rows) == 0 {
+		return
+	}
+	slotIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		slotIDs = append(slotIDs, row.SlotID)
+	}
+	s.profileSlotObserver(ctx, workspaceID, slotIDs)
 }

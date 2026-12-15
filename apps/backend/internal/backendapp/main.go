@@ -935,6 +935,7 @@ func startAgentInfrastructure(
 	}
 	services.Task.SetWorkflowMovePreflight(orchestratorSvc)
 	orchestratorSvc.SetAgentctlBinaryPath(agentctlBinaryPath)
+	services.Task.SetProfileSecretBindingObserver(orchestratorSvc.HandleWorkspaceSlotsChanged)
 	if services.Plugins != nil {
 		orchestratorSvc.SetPluginInsecureHTTPPolicy(services.Plugins.AllowsInsecureHTTPForProvider)
 	}
@@ -3380,6 +3381,9 @@ func buildHTTPServer(
 			return task.Title, nil
 		},
 	)
+	if orchestratorSvc != nil {
+		secretsSvc.SetChangeObserver(orchestratorSvc.HandleSecretChanged)
+	}
 	if lifecycleMgr != nil {
 		lifecycleMgr.SetSecretRuntimeResolver(secretsSvc)
 		lifecycleMgr.SetWorkspaceProfileSlotResolver(services.Task.ResolveWorkspaceProfileSecret)

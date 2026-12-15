@@ -8,6 +8,7 @@ lib/state/
 │   ├── kanban/                    # boards, tasks, columns
 │   ├── session/                   # sessions, messages, turns, worktrees
 │   ├── session-runtime/           # shell, processes, git, context
+│   ├── session-environment/       # per-session environment staleness and reload state
 │   ├── workspace/                 # workspaces, repos, branches
 │   ├── settings/                  # executors, agents, editors, prompts (incl. userSettings)
 │   ├── comments/                  # code review diff comments

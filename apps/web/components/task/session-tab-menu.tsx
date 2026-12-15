@@ -20,6 +20,7 @@ import {
 } from "@/hooks/domains/session/use-session-actions";
 import { ShareDialog } from "@/components/task/share/share-dialog";
 import { HandoffContextMenuSub } from "@/components/task/handoff-profile-menu-items";
+import type { EnvironmentReloadAction } from "@/components/task/environment-reload/use-environment-reload-action";
 import { NewSessionDialog, type HandoffPreset } from "@/components/task/new-session-dialog";
 import type { TaskSessionState } from "@/lib/types/http";
 import { useTranslation } from "react-i18next";
@@ -182,6 +183,24 @@ function SessionLifecycleMenuItems({
   );
 }
 
+function EnvironmentReloadMenuItem({ action }: { action: EnvironmentReloadAction }) {
+  const { t } = useTranslation();
+  if (!action.environment) return null;
+  return (
+    <ContextMenuItem
+      className="cursor-pointer flex-col items-start max-md:min-h-11 [@media(pointer:coarse)]:min-h-11"
+      data-testid="session-menu-reload-environment"
+      onSelect={action.trigger}
+      disabled={!action.available || action.busy}
+    >
+      {action.label}
+      {!action.available && (
+        <span className="text-xs text-muted-foreground">{t("task:envReloadUnavailable")}</span>
+      )}
+    </ContextMenuItem>
+  );
+}
+
 /** Composes session actions while deferring rename focus until the context menu closes. */
 export function SessionContextMenuItems({
   sessionState,
@@ -194,6 +213,7 @@ export function SessionContextMenuItems({
   onShare,
   onHandoffProfile,
   onStartRename,
+  environmentReload,
 }: {
   sessionState: TaskSessionState | null;
   isPrimary: boolean;
@@ -206,6 +226,7 @@ export function SessionContextMenuItems({
   onShare: () => void;
   onHandoffProfile: (profileId: string) => void;
   onStartRename: () => void;
+  environmentReload?: EnvironmentReloadAction;
 }) {
   const { t } = useTranslation();
   const renameAfterCloseRef = useRef(false);
@@ -239,6 +260,9 @@ export function SessionContextMenuItems({
         actions={actions}
         onDelete={onDelete}
       />
+      {environmentReload && sessionState && isStoppable(sessionState) && (
+        <EnvironmentReloadMenuItem action={environmentReload} />
+      )}
       {canShare && (
         <>
           <ContextMenuSeparator />

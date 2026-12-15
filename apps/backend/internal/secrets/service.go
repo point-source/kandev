@@ -26,6 +26,19 @@ type Service struct {
 	sharedTaskTitle      func(context.Context, string) (string, error)
 	orgTaskMetadata      func(context.Context, string) (string, string, error)
 	handleRouteValidator LLMProxyHandleRouteValidator
+	changeObserver       func(context.Context, string)
+}
+
+// SetChangeObserver registers a callback invoked with a secret ID after a
+// user-facing update or deletion succeeds. It receives no secret value.
+func (s *Service) SetChangeObserver(observer func(context.Context, string)) {
+	s.changeObserver = observer
+}
+
+func (s *Service) notifyChanged(ctx context.Context, id string) {
+	if s.changeObserver != nil {
+		s.changeObserver(ctx, id)
+	}
 }
 
 // NewService creates a new secrets service.

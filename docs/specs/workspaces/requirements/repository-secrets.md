@@ -189,8 +189,9 @@ map is the execution's environment snapshot.
   addition to its managed credential allowlist; it does not forward arbitrary host variables.
 
 Editing a binding or rotating a secret does not mutate an already-running process or terminal. Warm
-resume retains the provisioned environment. Reset Environment, cold recreation, or a fresh task
-environment resolves the current configuration. A terminal already open keeps its startup
+resume retains the provisioned environment. Reset Environment, cold recreation, a fresh task
+environment, or an explicit [session environment reload](../../executors/requirements/session-environment-reload.md)
+resolves the current configuration. A terminal already open keeps its startup
 environment; a new terminal uses the current execution snapshot.
 
 ## Settings experience

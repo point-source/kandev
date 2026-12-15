@@ -35,6 +35,7 @@ func (s *Server) registerCoreTools() {
 		{[]mcpprofile.Surface{mcpprofile.SurfaceKanbanTask, mcpprofile.SurfaceExternal}, (*Server).registerTaskDependencyTools},
 		{kanban, (*Server).registerTaskExecutionTools},
 		{kanban, (*Server).registerGetTaskMessageOperationTool},
+		{kanban, (*Server).registerReloadEnvironmentTool},
 		{kanban, (*Server).registerCoreTaskCapabilities},
 		{kanban, (*Server).registerReviewTools},
 		{kanban, (*Server).registerAddBranchToTaskTool},

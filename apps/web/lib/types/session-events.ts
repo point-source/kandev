@@ -1,3 +1,4 @@
+import type { SessionEnvironmentStatusPayload } from "@/lib/types/session-environment";
 import type { BackendMessage } from "./backend-message";
 import type { QueuedMessage } from "@/lib/state/slices/session/types";
 import type { FileChangeNotificationPayload } from "./workspace-files";
@@ -397,6 +398,10 @@ export type SessionBackendMessageMap = {
       session_id: string;
       copilot_managed_plugins_warning_at: string;
     }
+  >;
+  "session.environment_status": BackendMessage<
+    "session.environment_status",
+    SessionEnvironmentStatusPayload
   >;
   "session.notice_changed": BackendMessage<
     "session.notice_changed",

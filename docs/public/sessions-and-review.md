@@ -143,22 +143,34 @@ When you start a prepared session with an explicit brief, Kandev keeps that brie
 
 Right-click an agent tab on desktop to manage it. On phones, open **Sessions**, then select the session row's **Session actions** button. Available actions depend on the session's current state.
 
-| Action              | Effect                                                                                                                                                                     |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Rename**          | Desktop: changes the session's display name, up to 120 Unicode code points                                                                                                 |
-| **Set as Primary**  | Makes a stoppable session the task's primary target                                                                                                                        |
-| **Stop**            | Cancels the active agent turn for this session                                                                                                                             |
-| **Restart session** | Stops and resumes the same active session. Keeps its history and workspace without sending a prompt.                                                                       |
-| **Resume**          | Attempts to continue a completed, failed, or cancelled session                                                                                                             |
-| **Delete**          | Permanently removes the conversation; if it was primary, another session is promoted when possible. The task workspace and its files are kept; a later session reuses them |
-| **Share**           | Opens the publishing preview for an eligible session                                                                                                                       |
-| **Handoff**         | Opens the launch dialog with Blank context. Select a summary when you want to include this conversation                                                                    |
-| **Close Others**    | Closes other visible agent panels without deleting their sessions                                                                                                          |
+| Action                           | Effect                                                                                                                                                                     |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Rename**                       | Desktop: changes the session's display name, up to 120 Unicode code points                                                                                                 |
+| **Set as Primary**               | Makes a stoppable session the task's primary target                                                                                                                        |
+| **Stop**                         | Cancels the active agent turn for this session                                                                                                                             |
+| **Restart session**              | Stops and resumes the same active session. Keeps its history and workspace without sending a prompt.                                                                       |
+| **Reload environment**           | Restarts the agent process with the current secret bindings and restores the same conversation. Keeps the workspace, branch, chat, and workflow step                       |
+| **Reload with new conversation** | Shown for agents that cannot restore a conversation. After you confirm, applies the current bindings in a new agent conversation                                           |
+| **Resume**                       | Attempts to continue a completed, failed, or cancelled session                                                                                                             |
+| **Delete**                       | Permanently removes the conversation; if it was primary, another session is promoted when possible. The task workspace and its files are kept; a later session reuses them |
+| **Share**                        | Opens the publishing preview for an eligible session                                                                                                                       |
+| **Handoff**                      | Opens the launch dialog with Blank context. Select a summary when you want to include this conversation                                                                    |
+| **Close Others**                 | Closes other visible agent panels without deleting their sessions                                                                                                          |
 
 Deleting a conversation preserves its accepted token and cost accounting.
 Workspace or organization deletion has separate [accounting erasure rules](usage-history.md#retained-accounting).
 
 Restart is available while a session is starting, running, or waiting for input. Stopping the primary session can make another active session primary, as with a normal Stop. If Stop fails, Kandev does not attempt Resume. If Resume fails, the conversation remains available for recovery. A lost connection between the two actions can leave the session stopped.
+
+### Apply changed secrets to a running session
+
+Rotating a secret or editing a repository, executor-profile, or agent-profile binding does not change a running agent. When the bound environment differs from the one the agent started with, the chat shows a notice above the composer that lists the changed variable names. Values are never shown.
+
+Select **Reload environment** in the notice or in the session actions. Kandev restarts only the agent process inside the existing environment, applies the current bindings, and restores the conversation. If the agent is busy, the reload is queued and runs when the turn ends. Terminals that are already open keep their environment; open a new terminal to use the new values.
+
+Some agents, such as Droid, Gemini, and iFlow, cannot restore a conversation. For them the action is **Reload with new conversation** and asks for confirmation, because the agent loses its memory of earlier messages. The workspace, terminals, and task chat stay.
+
+An agent on a Kanban task can request the same reload with the `reload_environment_kandev` MCP tool. Kandev waits for the agent's turn to end, holds workflow transitions for that turn, reloads, and then sends the agent a message naming the changed variables. The tool refuses for agents that cannot restore a conversation; an operator must use **Reload with new conversation** instead.
 
 Supported agents can show session notices in the chat transcript. Examples
 include Copilot warnings, Claude model fallback notices, and Codex session
@@ -1010,7 +1022,6 @@ user-facing entry. Repository maintainers can enable the pane by committing
 `.github/pr-changelog` with the value `1` to the default branch. In Kandev's
 repository, the trusted PR check validates entries when the marker is present
 in the PR's base commit. Other repositories must configure their own PR check.
-
 
 ### GitHub PR automation
 

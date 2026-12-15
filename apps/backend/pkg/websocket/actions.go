@@ -132,6 +132,7 @@ const (
 	ActionSessionWorkspaceRecoveryChanged = "session.workspace_recovery.changed"
 	ActionSessionRuntimeStorageChanged    = "task_session.runtime_storage_changed"
 	ActionSessionResetContext             = "session.reset_context"
+	ActionSessionReloadEnvironment        = "session.reload_environment"
 	ActionSessionStop                     = "session.stop"
 	ActionSessionDelete                   = "session.delete"
 	ActionSessionSetPrimary               = "session.set_primary"
@@ -297,6 +298,7 @@ const (
 	ActionSessionMCPStatusUpdated       = "session.mcp_status_updated"
 	ActionSessionCopilotManagedPlugins  = "session.copilot_managed_plugins_warning"
 	ActionSessionNoticeChanged          = "session.notice_changed"
+	ActionSessionEnvironmentStatus      = "session.environment_status"
 	ActionSessionInfoUpdated            = "session.info_updated"
 	ActionSessionPromptSuggestion       = "session.prompt_suggestion"
 	ActionSessionSetMode                = "session.set_mode"
@@ -524,6 +526,7 @@ const (
 	ActionMCPClarificationTimeout                  = "mcp.clarification_timeout"
 	ActionMCPCancelNativeClarification             = "mcp.cancel_native_clarification"
 	ActionMCPSetTaskTitle                          = "mcp.set_task_title"
+	ActionMCPReloadEnvironment                     = "mcp.reload_environment"
 	ActionMCPGetDiagnosticBundle                   = "mcp.get_diagnostic_bundle"
 	// Office task handoffs (cross-task context).
 	ActionMCPListRelatedTasks         = "mcp.list_related_tasks"

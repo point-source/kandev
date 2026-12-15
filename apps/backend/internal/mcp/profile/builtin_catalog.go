@@ -52,6 +52,7 @@ var builtinToolPackages = map[string]PackageID{
 	"read_canvas_authoring_skill_kandev":            PackageCore,
 	"remove_task_dependency_kandev":                 PackageCore,
 	"report_change_request_auto_fix_outcome_kandev": PackageCore,
+	"reload_environment_kandev":                     PackageCore,
 	"restore_task_plan_revision_kandev":             PackageCore,
 	"set_canvas_state_kandev":                       PackageCore,
 	"set_task_title_kandev":                         PackageCore,

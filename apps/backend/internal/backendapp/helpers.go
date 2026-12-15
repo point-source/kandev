@@ -2871,6 +2871,9 @@ func registerMCPAndDebugRoutes(
 	}
 	mcpHandlers.SetAgentPermissionService(p.orchestratorSvc)
 	mcpHandlers.SetTaskTitleBranchRenamer(p.orchestratorSvc)
+	if p.orchestratorSvc != nil {
+		mcpHandlers.SetEnvironmentReloadRequester(p.orchestratorSvc)
+	}
 	mcpHandlers.SetUserSettingsProvider(p.services.User)
 	// list_pending_questions_kandev / answer_question_kandev (external MCP
 	// surface only). p.taskRepo already implements ClarificationBundleLister

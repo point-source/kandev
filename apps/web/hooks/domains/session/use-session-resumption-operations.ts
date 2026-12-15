@@ -1,3 +1,7 @@
+import type {
+  SessionEnvironment,
+  SessionEnvironmentApplier,
+} from "@/lib/types/session-environment";
 import {
   launchSession,
   type LaunchActivationSource,
@@ -52,6 +56,7 @@ export type SessionStatus = {
   acp_session_id?: string;
   worktree_path?: string;
   worktree_branch?: string;
+  environment?: SessionEnvironment | null;
   executor_id?: string;
   executor_type?: string;
   executor_name?: string;
@@ -120,6 +125,8 @@ export type ResumeStateSetter = {
   workspaceRestoration?: WorkspaceRestorationCallbacks;
   /** Refreshes the owning task after a typed archive conflict. */
   onTaskArchiveConflict?: () => void;
+  /** Starts a status read; the result stores the response's environment projection. */
+  beginSessionEnvironmentRead?: (sessionId: string) => SessionEnvironmentApplier;
 };
 
 export type SessionLike = {

@@ -11,6 +11,11 @@ import { useDockviewStore } from "@/lib/state/dockview-store";
 import { useSessionActions } from "@/hooks/domains/session/use-session-actions";
 import { shareableSessionStateClient } from "@/components/task/share/share-button";
 import type { HandoffPreset } from "@/components/task/new-session-dialog";
+import { EnvironmentReloadConfirmDialog } from "./environment-reload/environment-reload-confirm-dialog";
+import {
+  useEnvironmentReloadAction,
+  type EnvironmentReloadAction,
+} from "./environment-reload/use-environment-reload-action";
 import { SessionContextMenuItems, SessionTabDialogs } from "./session-tab-menu";
 import type { TaskSessionState } from "@/lib/types/http";
 import { isSessionActive } from "./session-sort";
@@ -322,6 +327,7 @@ function useSessionTabTitleSync(api: IDockviewPanelHeaderProps["api"], tabTitle:
 
 type SessionTabDialogHostProps = {
   dialogs: ReturnType<typeof useSessionTabDialogState>;
+  environmentReload: EnvironmentReloadAction;
   deleteState: ReturnType<typeof useSessionTabDelete>;
   menuDeleteAnchorRef: RefObject<HTMLElement | null>;
   menuDeleteFocusBoundaryRef: RefObject<HTMLElement | null>;
@@ -335,6 +341,7 @@ type SessionTabDialogHostProps = {
 
 function SessionTabDialogHost({
   dialogs,
+  environmentReload,
   deleteState,
   menuDeleteAnchorRef,
   menuDeleteFocusBoundaryRef,
@@ -346,26 +353,34 @@ function SessionTabDialogHost({
   groupId,
 }: SessionTabDialogHostProps) {
   return (
-    <SessionTabDialogs
-      confirmDelete={dialogs.confirmDelete && deleteState.deleteOrigin === "tab"}
-      menuDeleteOpen={dialogs.confirmDelete && deleteState.deleteOrigin === "menu"}
-      menuDeleteAnchorRef={menuDeleteAnchorRef}
-      menuDeleteFocusBoundaryRef={menuDeleteFocusBoundaryRef}
-      setConfirmDelete={deleteState.handleDeleteDialogOpenChange}
-      isPrimary={isPrimary}
-      sessionCount={sessionCount}
-      onConfirmDelete={deleteState.handleConfirmDelete}
-      targetName={targetName}
-      taskId={taskId}
-      sessionId={sessionId}
-      shareOpen={dialogs.shareOpen}
-      setShareOpen={dialogs.setShareOpen}
-      handoffOpen={dialogs.handoffOpen}
-      setHandoffOpen={dialogs.setHandoffOpen}
-      handoffPreset={dialogs.handoffPreset}
-      setHandoffPreset={dialogs.setHandoffPreset}
-      groupId={groupId}
-    />
+    <>
+      <EnvironmentReloadConfirmDialog
+        open={environmentReload.confirmOpen}
+        onOpenChange={environmentReload.setConfirmOpen}
+        agentName={environmentReload.agentName}
+        onConfirm={environmentReload.confirm}
+      />
+      <SessionTabDialogs
+        confirmDelete={dialogs.confirmDelete && deleteState.deleteOrigin === "tab"}
+        menuDeleteOpen={dialogs.confirmDelete && deleteState.deleteOrigin === "menu"}
+        menuDeleteAnchorRef={menuDeleteAnchorRef}
+        menuDeleteFocusBoundaryRef={menuDeleteFocusBoundaryRef}
+        setConfirmDelete={deleteState.handleDeleteDialogOpenChange}
+        isPrimary={isPrimary}
+        sessionCount={sessionCount}
+        onConfirmDelete={deleteState.handleConfirmDelete}
+        targetName={targetName}
+        taskId={taskId}
+        sessionId={sessionId}
+        shareOpen={dialogs.shareOpen}
+        setShareOpen={dialogs.setShareOpen}
+        handoffOpen={dialogs.handoffOpen}
+        setHandoffOpen={dialogs.setHandoffOpen}
+        handoffPreset={dialogs.handoffPreset}
+        setHandoffPreset={dialogs.setHandoffPreset}
+        groupId={groupId}
+      />
+    </>
   );
 }
 
@@ -396,6 +411,7 @@ export function SessionTab(props: IDockviewPanelHeaderProps) {
   const canShare = !!taskId && !!sessionId && shareableSessionStateClient(sessionState);
 
   useSessionTabTitleSync(api, tabTitle);
+  const environmentReload = useEnvironmentReloadAction(taskId, sessionId ?? null);
 
   const showMultiSessionBadges = sessionCount > 1;
   const agentTabCloseBehavior = useAppStore((state) => state.userSettings.agentTabCloseBehavior);
@@ -415,7 +431,7 @@ export function SessionTab(props: IDockviewPanelHeaderProps) {
 
   return (
     <>
-      <ContextMenu>
+      <ContextMenu onOpenChange={environmentReload.hydrateOnOpen}>
         <ContextMenuTrigger
           className="flex h-full items-center cursor-pointer select-none"
           data-testid={sessionId ? `session-tab-${sessionId}` : undefined}
@@ -456,10 +472,13 @@ export function SessionTab(props: IDockviewPanelHeaderProps) {
           onShare={() => dialogs.setShareOpen(true)}
           onHandoffProfile={dialogs.handleHandoffProfile}
           onStartRename={() => dialogs.setIsRenaming(true)}
+          environmentReload={environmentReload}
         />
       </ContextMenu>
+
       <SessionTabDialogHost
         dialogs={dialogs}
+        environmentReload={environmentReload}
         deleteState={deleteState}
         menuDeleteAnchorRef={menuDeleteAnchorRef}
         menuDeleteFocusBoundaryRef={menuDeleteFocusBoundaryRef}

@@ -129,7 +129,8 @@ The effective map is retained in the in-memory `AgentExecution` snapshot and is 
 
 An already-running process or open terminal does not change when a binding or secret value changes.
 Warm resume keeps the provisioned environment; Reset Environment, cold recreation, or another fresh
-launch resolves current bindings again.
+launch resolves current bindings again. An explicit environment reload also resolves current
+bindings; see [ADR-2026-12-14](2026-12-14-reload-session-environment-in-place.md).
 
 SSH receives the explicitly resolved repository binding map in addition to its existing managed
 credential allowlist. The transport forwards those named keys because repository association is the

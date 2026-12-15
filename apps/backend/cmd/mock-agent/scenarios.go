@@ -81,6 +81,8 @@ var scenarioRegistry = map[string]func(e *emitter){
 	"turn-title-rename-only":               scenarioTurnTitleRenameOnly,
 	"turn-title-rename-edit":               scenarioTurnTitleRenameEdit,
 	"turn-title-rename-switch":             scenarioTurnTitleRenameSwitch,
+	"env-probe":                            scenarioEnvironmentProbe,
+	"env-reload-request":                   scenarioEnvironmentReloadRequest,
 	"async-followup":                       scenarioAsyncFollowup,
 	"compaction":                           scenarioContextCompaction,
 	liveRepositoryAttachmentScenarioPrefix: scenarioLiveRepositoryAttachment,

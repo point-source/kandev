@@ -216,8 +216,11 @@ type AgentExecution struct {
 	// runtime instance. It is kept in memory only so authorized task-scoped
 	// terminals and passthrough processes can inherit the same credentials and
 	// PATH as the agent subprocess without persisting secrets in metadata.
-	runtimeEnv               map[string]string
-	runtimeEnvMu             sync.RWMutex
+	runtimeEnv   map[string]string
+	runtimeEnvMu sync.RWMutex
+	// applied records which configured bindings produced runtimeEnv so a
+	// later configuration change can be reported without revealing values.
+	applied                  appliedEnvironment
 	promptGeneration         uint64
 	initialPromptReservation uint64
 	initialPromptPending     bool

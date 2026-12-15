@@ -73,5 +73,11 @@ export function buildGuardedSetters(
     onTaskArchiveConflict: () => {
       if (guard()) setters.onTaskArchiveConflict?.();
     },
+    beginSessionEnvironmentRead: (sid) => {
+      const apply = setters.beginSessionEnvironmentRead?.(sid);
+      return (environment) => {
+        if (guard()) apply?.(environment);
+      };
+    },
   };
 }

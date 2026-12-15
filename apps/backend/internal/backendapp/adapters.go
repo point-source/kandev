@@ -321,6 +321,8 @@ var _ interface {
 	RegisterInitialPromptDispatchCallbacks(executionID string, onDispatched, onFailure func()) error
 } = (*lifecycleAdapter)(nil)
 var _ runtimeapi.DurableDeliveryCapabilityReader = (*lifecycleAdapter)(nil)
+var _ orchestrator.SessionEnvironmentReader = (*lifecycleAdapter)(nil)
+var _ orchestrator.SessionEnvironmentReloader = (*lifecycleAdapter)(nil)
 var _ interface {
 	InspectDeliveryRecordEvidence(context.Context, runtimeapi.DeliveryRecordEvidenceRequest) (*runtimeapi.DeliveryRecordEvidence, error)
 	ReadDeliveryRecordSubmission(context.Context, runtimeapi.DeliveryRecordSubmissionRequest) (*runtimeapi.DeliveryRecordSubmission, error)
@@ -666,6 +668,32 @@ func convertToLifecycleAttachments(attachments []v1.MessageAttachment) []lifecyc
 		}
 	}
 	return result
+}
+
+// EnvironmentStatus reports whether the live agent's applied environment
+// matches current configuration.
+func (a *lifecycleAdapter) EnvironmentStatus(ctx context.Context, sessionID string) (lifecycle.EnvironmentStatus, bool) {
+	return a.mgr.EnvironmentStatus(ctx, sessionID)
+}
+
+// MarkEnvironmentReferencesChanged records secret value changes for live agents.
+func (a *lifecycleAdapter) MarkEnvironmentReferencesChanged(refs []string) []string {
+	return a.mgr.MarkEnvironmentReferencesChanged(refs)
+}
+
+// LiveEnvironmentSessions lists sessions with a live agent execution.
+func (a *lifecycleAdapter) LiveEnvironmentSessions() []string {
+	return a.mgr.LiveEnvironmentSessions()
+}
+
+// EnvironmentReloadModeForSession reports how the session's agent can reload.
+func (a *lifecycleAdapter) EnvironmentReloadModeForSession(ctx context.Context, sessionID string) lifecycle.EnvironmentReloadMode {
+	return a.mgr.EnvironmentReloadModeForSession(ctx, sessionID)
+}
+
+// ReloadAgentEnvironment restarts the session's agent with the current environment.
+func (a *lifecycleAdapter) ReloadAgentEnvironment(ctx context.Context, sessionID string, mode lifecycle.EnvironmentReloadMode) (lifecycle.EnvironmentReloadResult, error) {
+	return a.mgr.ReloadAgentEnvironment(ctx, sessionID, mode)
 }
 
 // SetExecutionDescription updates the task description in an existing execution's metadata.

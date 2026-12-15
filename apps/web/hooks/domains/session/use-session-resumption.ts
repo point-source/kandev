@@ -40,6 +40,7 @@ import {
   resumeSession as requestSessionResume,
 } from "@/lib/services/session-recovery-service";
 import { useAppStore, useAppStoreApi } from "@/components/state-provider";
+import { beginSessionEnvironmentRead } from "./use-session-environment";
 import {
   sessionId as toSessionId,
   taskId as toTaskId,
@@ -223,18 +224,21 @@ async function requestSessionStatusWithRetry({
   taskId,
   sessionId,
   canContinue,
-}: Omit<
-  RefreshSessionStatusParams,
-  "session" | "setSessionStatus" | "setters"
->): Promise<SessionStatus | null> {
+  setters,
+}: Omit<RefreshSessionStatusParams, "session" | "setSessionStatus" | "setters"> & {
+  setters: Pick<ResumeStateSetter, "beginSessionEnvironmentRead">;
+}): Promise<SessionStatus | null> {
   for (let attempt = 0; attempt < MAX_SESSION_STATUS_ATTEMPTS; attempt += 1) {
     if (!canContinue()) return null;
+    const applyEnvironment = setters.beginSessionEnvironmentRead?.(sessionId);
     try {
-      return await client.request<SessionStatus>(
+      const status = await client.request<SessionStatus>(
         "task.session.status",
         { task_id: taskId, session_id: sessionId },
         SESSION_ENTRY_REQUEST_TIMEOUT_MS,
       );
+      if (canContinue()) applyEnvironment?.(status?.environment);
+      return status;
     } catch (error) {
       const canRetry =
         isWebSocketRequestTimeoutError(error) && attempt + 1 < MAX_SESSION_STATUS_ATTEMPTS;
@@ -260,6 +264,7 @@ async function refreshSessionStatus({
       taskId,
       sessionId,
       canContinue,
+      setters,
     });
     if (!status || !canContinue()) return null;
     if (applyStatusResponseOutcome(status, setters)) return null;
@@ -500,6 +505,7 @@ async function checkAndResume({
       taskId,
       sessionId,
       canContinue,
+      setters,
     });
   } catch (err) {
     if (isTaskArchivedConflict(err) || !canContinue()) {
@@ -769,6 +775,7 @@ function useSessionResetAndCheck({
           taskId,
           sessionId,
           canContinue,
+          setters: guardedSetters,
         });
         if (!status || !canContinue() || applyStatusResponseOutcome(status, guardedSetters)) return;
         setSessionStatus({ requestKey: capturedRequest.key, status });
@@ -1105,6 +1112,7 @@ export function useSessionResumption(
     setRecoveryFailure,
     workspaceRestoration: workspaceRestoration.callbacks ?? undefined,
     onTaskArchiveConflict: options.onTaskArchiveConflict,
+    beginSessionEnvironmentRead: (sid: string) => beginSessionEnvironmentRead(storeApi, sid),
   };
 
   useSessionRecoveryFeedback({

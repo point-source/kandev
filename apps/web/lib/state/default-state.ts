@@ -1,3 +1,4 @@
+import { defaultSessionEnvironmentState } from "./slices/session-environment/session-environment-slice";
 import { defaultPRAttentionState } from "./slices/pr-attention/pr-attention-slice";
 import { mapSidebarWorkspaces } from "./slices/ui/sidebar-workspace-state";
 import {
@@ -120,6 +121,7 @@ export const defaultState = {
   prepareProgress: defaultSessionRuntimeState.prepareProgress,
   launchWarning: defaultSessionRuntimeState.launchWarning,
   sessionTodos: defaultSessionRuntimeState.sessionTodos,
+  sessionEnvironment: defaultSessionEnvironmentState.sessionEnvironment,
   agentCapabilities: defaultSessionRuntimeState.agentCapabilities,
   sessionModels: defaultSessionRuntimeState.sessionModels,
   sessionMcpStatus: defaultSessionRuntimeState.sessionMcpStatus,
@@ -540,6 +542,10 @@ export function mergeInitialState(initialState?: HydrationState): DefaultState {
     prepareProgress: { ...defaultState.prepareProgress, ...initialState.prepareProgress },
     launchWarning: { ...defaultState.launchWarning, ...initialState.launchWarning },
     sessionTodos: { ...defaultState.sessionTodos, ...initialState.sessionTodos },
+    sessionEnvironment: {
+      ...defaultState.sessionEnvironment,
+      ...initialState.sessionEnvironment,
+    },
     agentCapabilities: { ...defaultState.agentCapabilities, ...initialState.agentCapabilities },
     sessionModels: { ...defaultState.sessionModels, ...initialState.sessionModels },
     sessionMcpStatus: { ...defaultState.sessionMcpStatus, ...initialState.sessionMcpStatus },

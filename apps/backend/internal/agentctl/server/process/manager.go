@@ -3367,7 +3367,7 @@ func (m *Manager) ConfigureRuntime(command string, agentArgs []string, agentArgs
 
 func (m *Manager) configure(command string, agentArgs []string, agentArgsPresent bool, env map[string]string, continueCommand string, continueArgs []string, continueArgsPresent, replaceEnv, preferACPV2 bool, delivery *types.ProjectMCPDelivery, installContext *types.ManagedRuntimeInstallContext, runtime opencode.Runtime, wrapper ...launchwrapper.Spec) error {
 	return m.configureWithAuthPolicy(command, agentArgs, agentArgsPresent, env, continueCommand, continueArgs,
-		continueArgsPresent, replaceEnv, preferACPV2, delivery, installContext, runtime, wrapper, "", false, nil, nil)
+		continueArgsPresent, replaceEnv, preferACPV2, delivery, installContext, runtime, wrapper, "", false, nil, nil, nil)
 }
 
 // ConfigureRuntimeWithAuthPolicy applies the resolved child authentication
@@ -3388,10 +3388,11 @@ func (m *Manager) ConfigureRuntimeWithAuthPolicy(
 	authModeExplicit bool,
 	providerEnvKeys []string,
 	providerEnvKeyPrefixes []string,
+	unsetEnv []string,
 ) error {
 	return m.configureWithAuthPolicy(command, agentArgs, agentArgsPresent, env, continueCommand, continueArgs,
 		continueArgsPresent, replaceEnv, preferACPV2, delivery, installContext, runtime, []launchwrapper.Spec{wrapper},
-		authMode, authModeExplicit, providerEnvKeys, providerEnvKeyPrefixes)
+		authMode, authModeExplicit, providerEnvKeys, providerEnvKeyPrefixes, unsetEnv)
 }
 
 func configuredAgentArgs(command string, agentArgs []string, present bool) ([]string, error) {
@@ -3500,6 +3501,7 @@ func (m *Manager) configureWithAuthPolicy(
 	authModeExplicit bool,
 	providerEnvKeys []string,
 	providerEnvKeyPrefixes []string,
+	unsetEnv []string,
 ) error {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
@@ -3538,7 +3540,11 @@ func (m *Manager) configureWithAuthPolicy(
 	// Compose the environment before changing any other configuration so a
 	// malformed indexed Git block leaves the instance fully unchanged.
 	env = filterConfiguredAgentAuthOverlay(env, m.cfg)
-	mergedEnv, err := composeConfiguredAgentEnvironmentWithManagedGitTools(configuredAgentAuthBase(m.cfg, previousPolicy.mode), env, replaceEnv, m.managedGitTools)
+	base := configuredAgentAuthBase(m.cfg, previousPolicy.mode)
+	for _, key := range unsetEnv {
+		base = utility.RemoveEnvEntry(base, key)
+	}
+	mergedEnv, err := composeConfiguredAgentEnvironmentWithManagedGitTools(base, env, replaceEnv, m.managedGitTools)
 	if err != nil {
 		return fmt.Errorf("compose configured agent environment: %w", err)
 	}

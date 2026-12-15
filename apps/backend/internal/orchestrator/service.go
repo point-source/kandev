@@ -776,6 +776,8 @@ type Service struct {
 	repo                      sessionExecutorStore
 	promptTargets             taskPullRequestTargetStore
 	agentManager              executor.AgentManagerClient
+	envTracker                sessionEnvironmentTracker
+	envReloads                environmentReloadCoordinator
 	// deliverySessionStateTestHook pauses the correction between its pre-guard
 	// proof and guarded recheck in deterministic race tests.
 	deliverySessionStateTestHook func()
@@ -3686,6 +3688,8 @@ func (s *Service) subscribeStartupEvents() {
 
 	// Subscribe to clarification events (cancel-and-resume flow)
 	s.subscribeClarificationEvents()
+	s.subscribeSessionEnvironmentEvents()
+	s.subscribeEnvironmentReloadSettle()
 
 	// Subscribe to prepare events (persist result in session metadata)
 	s.subscribePrepareEvents()
@@ -3780,6 +3784,7 @@ func (s *Service) Stop() error {
 	// must not let startup callbacks outlive the service generation.
 	s.cancelResumeAttempts()
 	s.stopSilentRestoreRecovery()
+	s.envReloads.stop()
 	// Stop detached dynamic successors before the scheduler and watcher. Their
 	// workers can otherwise observe the shutdown only after those components
 	// have already stopped, and may launch or recover a session during teardown.

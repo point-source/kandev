@@ -58,6 +58,23 @@ vi.mock("@/hooks/domains/session/use-session-actions", () => ({
   isSessionResumable: () => false,
 }));
 
+vi.mock("@/components/task/environment-reload/use-environment-reload-action", () => ({
+  useEnvironmentReloadAction: () => ({
+    environment: null,
+    agentName: null,
+    hydrate: vi.fn(),
+    hydrateOnOpen: vi.fn(),
+    mode: "unavailable",
+    busy: false,
+    available: false,
+    label: "Reload environment",
+    trigger: vi.fn(),
+    confirm: vi.fn(),
+    confirmOpen: false,
+    setConfirmOpen: vi.fn(),
+  }),
+}));
+
 const PILL_TESTID = "mobile-sessions-pill";
 const ICON_CIRCLE_CHECK = "tabler-icon-circle-check";
 const SESSION_ACTIONS_LABEL = "Session actions";

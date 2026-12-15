@@ -55,6 +55,7 @@ export function buildStateOverrides(m: DefaultState) {
     prepareProgress: m.prepareProgress,
     launchWarning: m.launchWarning,
     sessionTodos: m.sessionTodos,
+    sessionEnvironment: m.sessionEnvironment,
     agentCapabilities: m.agentCapabilities,
     sessionModels: m.sessionModels,
     sessionMcpStatus: m.sessionMcpStatus,

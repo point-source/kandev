@@ -87,6 +87,8 @@ type restartMockAgentctlServer struct {
 	processGeneration                 uint64
 	supportsManagedRuntimePreparation bool
 	supportsSessionLoad               bool
+	supportsUnsetEnv                  bool
+	configuredUnsetEnv                []string
 	preparationDirectives             []agentctltypes.ManagedRuntimePreparationDirective
 	loadedSessionIDs                  []string
 	promptCalls                       int
@@ -214,10 +216,14 @@ func newRestartMockAgentctlServer(t *testing.T, failStop, failSessionNew bool) *
 	mux.HandleFunc("/identity", func(w http.ResponseWriter, _ *http.Request) {
 		m.mu.Lock()
 		supportsPreparation := m.supportsManagedRuntimePreparation
+		supportsUnsetEnv := m.supportsUnsetEnv
 		m.mu.Unlock()
 		capabilities := []string{}
 		if supportsPreparation {
 			capabilities = append(capabilities, agentctltypes.ManagedRuntimePrivatePreparationCapability)
+		}
+		if supportsUnsetEnv {
+			capabilities = append(capabilities, agentctltypes.AgentUnsetEnvCapability)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"capabilities": capabilities})
 	})
@@ -256,6 +262,7 @@ func newRestartMockAgentctlServer(t *testing.T, failStop, failSessionNew bool) *
 			Command   string            `json:"command"`
 			AgentArgs []string          `json:"agent_args"`
 			Env       map[string]string `json:"env"`
+			UnsetEnv  []string          `json:"unset_env"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 			http.Error(w, "invalid configure request", http.StatusBadRequest)
@@ -266,6 +273,7 @@ func newRestartMockAgentctlServer(t *testing.T, failStop, failSessionNew bool) *
 		m.configuredCommand = request.Command
 		m.configuredArgs = append([]string(nil), request.AgentArgs...)
 		m.configuredEnv = cloneStringMap(request.Env)
+		m.configuredUnsetEnv = append([]string(nil), request.UnsetEnv...)
 		m.mu.Unlock()
 		if configureError != "" {
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "error": configureError})

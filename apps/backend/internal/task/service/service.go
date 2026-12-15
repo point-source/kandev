@@ -625,6 +625,7 @@ type Service struct {
 	secretStore                    secrets.SecretStore
 	orgSecrets                     OrgSecretAuthority
 	profileSlotSecrets             workspaceSlotSecretAuthority
+	profileSlotObserver            func(ctx context.Context, workspaceID string, slotIDs []string)
 	taskSecretUse                  TaskSecretUseChecker
 	workspaceSecretDeleter         WorkspaceSecretDeleter
 	baseBranchPusher               AgentBaseBranchPusher

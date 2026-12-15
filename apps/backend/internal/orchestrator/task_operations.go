@@ -5405,6 +5405,7 @@ func (s *Service) GetTaskSessionStatus(ctx context.Context, taskID, sessionID st
 		}
 		s.applyRemoteRuntimeStatus(ctx, sessionID, &resp)
 	}
+	resp.Environment = s.sessionEnvironmentProjection(ctx, sessionID)
 
 	if shouldHealStuckStartingSession(session, running) {
 		s.logger.Info("healing stale STARTING session state from ready runtime status",

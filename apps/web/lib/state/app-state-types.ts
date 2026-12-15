@@ -1,3 +1,4 @@
+import type { SessionEnvironment, SessionEnvironmentState } from "@/lib/types/session-environment";
 import type { PRAttentionBootSeed } from "@/lib/types/pr-attention";
 import type { PRAttentionSliceState } from "./slices/pr-attention/types";
 /* eslint-disable max-lines -- AppState keeps the explicit cross-slice store contract in one type. */
@@ -173,6 +174,7 @@ export type AppState = KanbanSlice & {
   prepareProgress: (typeof defaultSessionRuntimeState)["prepareProgress"];
   launchWarning: (typeof defaultSessionRuntimeState)["launchWarning"];
   sessionTodos: (typeof defaultSessionRuntimeState)["sessionTodos"];
+  sessionEnvironment: SessionEnvironmentState;
   agentCapabilities: (typeof defaultSessionRuntimeState)["agentCapabilities"];
   sessionModels: (typeof defaultSessionRuntimeState)["sessionModels"];
   sessionMcpStatus: (typeof defaultSessionRuntimeState)["sessionMcpStatus"];
@@ -696,6 +698,7 @@ export type AppState = KanbanSlice & {
   bumpSessionUsageInvalidation: (sessionId: string) => void;
   // Session todos actions
   setSessionTodos: (sessionId: string, entries: TodoEntry[]) => void;
+  setSessionEnvironment: (sessionId: string, environment: SessionEnvironment | null) => void;
   // User shells actions
   setUserShells: (
     scope: UserShellScope,

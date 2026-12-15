@@ -106,7 +106,7 @@ func TestSharedMCPResetAndRestartRejectBeforeProcessEffects(t *testing.T) {
 			if operation == "reset" {
 				err = manager.ResetAgentContext(ctx, execution.ID)
 			} else {
-				err = manager.restartAgentProcess(ctx, execution.ID, nil)
+				err = manager.restartAgentProcess(ctx, execution.ID, nil, agentRestartOptions{})
 			}
 			require.ErrorIs(t, err, mcpconfig.ErrMCPSecretResolution)
 			require.NotContains(t, mock.getHTTPActions(), "stop")
@@ -118,7 +118,7 @@ func TestSharedMCPResetAndRestartRejectBeforeProcessEffects(t *testing.T) {
 			if operation == "reset" {
 				err = manager.ResetAgentContext(ctx, execution.ID)
 			} else {
-				err = manager.restartAgentProcess(ctx, execution.ID, nil)
+				err = manager.restartAgentProcess(ctx, execution.ID, nil, agentRestartOptions{})
 			}
 			require.NoError(t, err)
 			if operation == "reset" {

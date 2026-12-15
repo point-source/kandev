@@ -348,19 +348,25 @@ func (h *Handler) getSecret(c *gin.Context, id string) (*Secret, error) {
 // updateSecret updates a secret, resolving workspace-scoped access from the
 // request's workspace_id query parameter.
 func (h *Handler) updateSecret(c *gin.Context, id string, req *UpdateSecretRequest) (*SecretListItem, error) {
-	if workspaceID := c.Query("workspace_id"); workspaceID != "" {
-		return h.service.UpdateWorkspaceSecret(c.Request.Context(), id, workspaceID, req)
-	}
-	return h.service.Update(c.Request.Context(), id, req)
+	return h.updateSecretForWorkspace(c.Request.Context(), id, c.Query("workspace_id"), req)
 }
 
 // updateSecretForWorkspace updates a secret, targeting the workspace when
 // workspaceID is non-empty and falling back to the global scope otherwise.
 func (h *Handler) updateSecretForWorkspace(ctx context.Context, id, workspaceID string, req *UpdateSecretRequest) (*SecretListItem, error) {
+	var (
+		item *SecretListItem
+		err  error
+	)
 	if workspaceID != "" {
-		return h.service.UpdateWorkspaceSecret(ctx, id, workspaceID, req)
+		item, err = h.service.UpdateWorkspaceSecret(ctx, id, workspaceID, req)
+	} else {
+		item, err = h.service.Update(ctx, id, req)
 	}
-	return h.service.Update(ctx, id, req)
+	if err == nil {
+		h.service.notifyChanged(ctx, id)
+	}
+	return item, err
 }
 
 // deleteSecret deletes a secret, resolving workspace-scoped access from the
@@ -372,10 +378,16 @@ func (h *Handler) deleteSecret(c *gin.Context, id string) error {
 // deleteSecretForWorkspace deletes a secret, targeting the workspace when
 // workspaceID is non-empty and falling back to the global scope otherwise.
 func (h *Handler) deleteSecretForWorkspace(ctx context.Context, id, workspaceID string, force bool) error {
+	var err error
 	if workspaceID != "" {
-		return h.service.DeleteWorkspaceSecret(ctx, id, workspaceID, force)
+		err = h.service.DeleteWorkspaceSecret(ctx, id, workspaceID, force)
+	} else {
+		err = h.service.Delete(ctx, id, force)
 	}
-	return h.service.Delete(ctx, id, force)
+	if err == nil {
+		h.service.notifyChanged(ctx, id)
+	}
+	return err
 }
 
 // revealSecret returns a secret's value, resolving workspace-scoped access

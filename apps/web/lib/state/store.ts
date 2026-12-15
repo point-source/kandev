@@ -1,4 +1,5 @@
 import { createPRAttentionSlice } from "./slices/pr-attention/pr-attention-slice";
+import { createSessionEnvironmentSlice } from "./slices/session-environment/session-environment-slice";
 import { invalidateExecutorCatalogue } from "@/lib/api/executor-catalogue";
 import { createStore } from "zustand/vanilla";
 import { immer } from "zustand/middleware/immer";
@@ -57,6 +58,7 @@ export function createAppStore(initialState?: HydrationState) {
         ...createSettingsSlice(set, get),
         ...createSessionSlice(set, get),
         ...createSessionRuntimeSlice(set, get),
+        ...createSessionEnvironmentSlice(set, get),
         ...createGitHubSlice(set, get),
         ...createGitLabSlice(set, get),
         ...createJiraSlice(set, get),

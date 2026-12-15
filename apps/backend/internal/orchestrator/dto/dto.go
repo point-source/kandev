@@ -36,6 +36,42 @@ type TaskSessionCapabilities struct {
 	EmbeddedVscode bool `json:"embedded_vscode"`
 }
 
+// SessionEnvironmentChange names one environment key whose configured source
+// differs from the running agent's environment. It never carries a value.
+type SessionEnvironmentChange struct {
+	Key  string `json:"key"`
+	Kind string `json:"kind"`
+}
+
+// SessionEnvironment is the browser projection of a live session's
+// environment status.
+type SessionEnvironment struct {
+	Status  string                     `json:"status"`
+	Changes []SessionEnvironmentChange `json:"changes,omitempty"`
+	Error   string                     `json:"error,omitempty"`
+	Reload  *SessionEnvironmentReload  `json:"reload,omitempty"`
+}
+
+// SessionEnvironmentReload reports how the session can reload and the state
+// of its reload request. Mode is restore, new_conversation, or unavailable.
+type SessionEnvironmentReload struct {
+	Mode          string                          `json:"mode"`
+	Pending       bool                            `json:"pending"`
+	Running       bool                            `json:"running"`
+	PendingOrigin string                          `json:"pending_origin,omitempty"`
+	LastResult    *SessionEnvironmentReloadResult `json:"last_result,omitempty"`
+}
+
+// SessionEnvironmentReloadResult is the outcome of the last reload. Code is
+// stable for clients; Error is a sanitized message.
+type SessionEnvironmentReloadResult struct {
+	Status  string                     `json:"status"`
+	Mode    string                     `json:"mode,omitempty"`
+	Code    string                     `json:"code,omitempty"`
+	Error   string                     `json:"error,omitempty"`
+	Changes []SessionEnvironmentChange `json:"changes,omitempty"`
+}
+
 // TaskSessionStatusResponse is the response for task.session.status
 type TaskSessionStatusResponse struct {
 	// Session metadata
@@ -46,14 +82,17 @@ type TaskSessionStatusResponse struct {
 	AgentProfileID string `json:"agent_profile_id,omitempty"`
 
 	// Runtime status
-	IsAgentRunning          bool   `json:"is_agent_running"`    // Agent process is currently running
-	IsResumable             bool   `json:"is_resumable"`        // Session can be resumed
-	NeedsResume             bool   `json:"needs_resume"`        // Session needs resumption (page reload scenario)
-	IsIdleSuspended         bool   `json:"is_idle_suspended"`   // Workspace policy parked this session
-	AutoResumeAllowed       bool   `json:"auto_resume_allowed"` // Passive inspection may resume this session
-	AutoResumeBlockedReason string `json:"auto_resume_blocked_reason,omitempty"`
-	NeedsWorkspaceRestore   bool   `json:"needs_workspace_restore"` // Session workspace can be restored (terminal state)
-	ResumeReason            string `json:"resume_reason,omitempty"` // Why resume is needed (e.g., "agent_not_running")
+	IsAgentRunning  bool `json:"is_agent_running"`  // Agent process is currently running
+	IsResumable     bool `json:"is_resumable"`      // Session can be resumed
+	NeedsResume     bool `json:"needs_resume"`      // Session needs resumption (page reload scenario)
+	IsIdleSuspended bool `json:"is_idle_suspended"` // Workspace policy parked this session
+	// Environment compares the live agent's applied bindings with current
+	// configuration. Nil when no agent execution is live.
+	Environment             *SessionEnvironment `json:"environment,omitempty"`
+	AutoResumeAllowed       bool                `json:"auto_resume_allowed"` // Passive inspection may resume this session
+	AutoResumeBlockedReason string              `json:"auto_resume_blocked_reason,omitempty"`
+	NeedsWorkspaceRestore   bool                `json:"needs_workspace_restore"` // Session workspace can be restored (terminal state)
+	ResumeReason            string              `json:"resume_reason,omitempty"` // Why resume is needed (e.g., "agent_not_running")
 
 	// ACP session info
 	ACPSessionID string `json:"acp_session_id,omitempty"`

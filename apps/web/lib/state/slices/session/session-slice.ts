@@ -39,6 +39,7 @@ import { purgeSessionRuntimeState } from "@/lib/state/slices/session-runtime/ses
 import { mergeTaskSession, mergeWorkspaceRecoveryProjection } from "./session-merge";
 import { syncEnvironmentMapping, syncPrepareProgress } from "./session-environment-sync";
 import type { SessionRuntimeSliceState } from "@/lib/state/slices/session-runtime/types";
+import type { SessionEnvironmentSliceState } from "@/lib/state/slices/session-environment/session-environment-slice";
 import {
   readMcpAttachmentHistory,
   shouldReplaceMcpAttachmentHistory,
@@ -1016,6 +1017,9 @@ function buildRemoveTaskSessionAction(set: ImmerSet) {
       // Cascade into the runtime slice (shell/process/git buffers + per-session
       // maps); this also removes the environmentIdBySessionId mapping.
       purgeSessionRuntimeState(draft as unknown as SessionRuntimeSliceState, sessionId);
+      const environments = (draft as unknown as Partial<SessionEnvironmentSliceState>)
+        .sessionEnvironment;
+      if (environments) delete environments.bySessionId[sessionId];
     });
 }
 

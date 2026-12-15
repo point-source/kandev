@@ -370,8 +370,11 @@ const (
 	// managed-plugin refresh warning. It never creates a turn or unread activity.
 	SessionCopilotManagedPluginsWarning = "session.copilot_managed_plugins_warning"
 	SessionNoticeChanged                = "session.notice_changed"
-	BackgroundWorkUpdated               = "background_work.updated" // Background workload updated
-	BackgroundWorkOutput                = "background_work.output"  // Background workload output streamed
+	// SessionEnvironmentStatus reports whether a live session's environment
+	// matches current binding configuration. Payloads carry key names only.
+	SessionEnvironmentStatus = "session.environment_status"
+	BackgroundWorkUpdated    = "background_work.updated" // Background workload updated
+	BackgroundWorkOutput     = "background_work.output"  // Background workload output streamed
 )
 
 // Event types for session todos (ACP plan entries)
@@ -600,6 +603,14 @@ func BuildSessionNoticeSubject(sessionID string) string {
 
 func BuildSessionNoticeWildcardSubject() string {
 	return SessionNoticeChanged + ".*"
+}
+
+func BuildSessionEnvironmentStatusSubject(sessionID string) string {
+	return SessionEnvironmentStatus + "." + sessionID
+}
+
+func BuildSessionEnvironmentStatusWildcardSubject() string {
+	return SessionEnvironmentStatus + ".*"
 }
 
 // BuildAgentCapabilitiesWildcardSubject creates a wildcard subscription for all agent capabilities events
