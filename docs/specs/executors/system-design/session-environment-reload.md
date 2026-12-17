@@ -182,7 +182,11 @@ permissions, background work, and queued messages. An open editor language-serve
 block a reload. A busy session stays pending.
 
 Inside prompt admission the attempt moves the session from `WAITING_FOR_INPUT` to `STARTING`, so
-no prompt is admitted between the idle check and the restart. It then runs the reload and returns
+no prompt is admitted between the idle check and the restart. It then reads the task cleanup
+barrier. While Reset environment or another task cleanup holds it, the attempt returns the session
+to `WAITING_FOR_INPUT` and stays pending. Reset environment checks session activity again after it
+claims the barrier and cancels its claim when a session is starting. Each side writes before it
+reads, so a reload and a reset never both proceed. It then runs the reload and returns
 the session to `WAITING_FOR_INPUT`:
 
 - `restore` holds the lifecycle lock and the context-reset event fence, so boot and session

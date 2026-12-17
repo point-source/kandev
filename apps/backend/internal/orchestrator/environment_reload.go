@@ -425,7 +425,28 @@ func (s *Service) claimSettledSessionForReload(ctx context.Context, sessionID st
 		release()
 		return nil, nil, false
 	}
+	// STARTING is written before the cleanup read, and Reset environment
+	// claims before it re-reads session state, so one of the two always
+	// sees the other.
+	if s.taskCleanupActive(ctx, session.TaskID) {
+		s.setSessionWaitingForInput(ctx, session.TaskID, sessionID)
+		release()
+		return nil, nil, false
+	}
 	return release, session, true
+}
+
+// taskCleanupActive reports whether a reset or other task cleanup holds the
+// task's cleanup barrier. An unreadable barrier counts as active.
+func (s *Service) taskCleanupActive(ctx context.Context, taskID string) bool {
+	reader, ok := s.repo.(interface {
+		HasActiveTaskResourceCleanupJob(ctx context.Context, taskID string) (bool, error)
+	})
+	if !ok {
+		return false
+	}
+	active, err := reader.HasActiveTaskResourceCleanupJob(ctx, taskID)
+	return err != nil || active
 }
 
 // reloadSessionEnvironment runs the lifecycle reload behind the same event
